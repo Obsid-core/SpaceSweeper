@@ -1,0 +1,41 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="BgBrush" Color="#F6EFF2" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFAFC" />
+    <SolidColorBrush x:Key="SurfaceAltBrush" Color="#F0E4EB" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#D9C6D3" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#744D70" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#623C5D" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#37674B" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#794A18" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#A5384E" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="#892B41" />
+    <SolidColorBrush x:Key="TextBrush" Color="#332633" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#664F61" />
+    <SolidColorBrush x:Key="BadgeBrush" Color="#EFDFE8" />
+    <SolidColorBrush x:Key="FocusRingBrush" Color="#805278" />
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="#A2899E" />
+    <SolidColorBrush x:Key="DisabledBgBrush" Color="#EFE4EB" />
+    <SolidColorBrush x:Key="DisabledTextBrush" Color="#6F5C6C" />
+    <SolidColorBrush x:Key="DisabledPrimaryBgBrush" Color="#E7D7E4" />
+    <SolidColorBrush x:Key="DisabledPrimaryTextBrush" Color="#654F63" />
+    <SolidColorBrush x:Key="DisabledDangerBgBrush" Color="#F0D8DD" />
+    <SolidColorBrush x:Key="DisabledDangerTextBrush" Color="#78374A" />
+    <SolidColorBrush x:Key="HoverBrush" Color="#EBDBE6" />
+    <SolidColorBrush x:Key="PressedBrush" Color="#E2CBDD" />
+    <SolidColorBrush x:Key="SelectedBrush" Color="#E7D2E2" />
+    <SolidColorBrush x:Key="TrackBrush" Color="#EADCE5" />
+    <SolidColorBrush x:Key="RiskHighBrush" Color="#8A2C44" />
+    <SolidColorBrush x:Key="RiskMediumBrush" Color="#724317" />
+    <SolidColorBrush x:Key="RiskLowBrush" Color="#305940" />
+
+    <LinearGradientBrush x:Key="GlassFillBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#EEFFFFFF" Offset="0" />
+        <GradientStop Color="#E7EAD5E5" Offset="0.48" />
+        <GradientStop Color="#F5DCC1D6" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="GlassEdgeBrush" StartPoint="0,0" EndPoint="0.6,1">
+        <GradientStop Color="#F8FFFFFF" Offset="0" />
+        <GradientStop Color="#9B9A6B90" Offset="1" />
+    </LinearGradientBrush>
+</ResourceDictionary>
