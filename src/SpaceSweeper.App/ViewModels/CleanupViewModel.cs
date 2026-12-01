@@ -12,15 +12,17 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
 {
     private readonly AppLog _log;
     private readonly CleanupEngine _engine;
-    private readonly CleanupMeasurer _measurer = new();
+    private readonly CleanupMeasurer _measurer;
+    private readonly AppSettings _settings;
     private readonly CleanupMeasurementCache _cache;
+    private readonly HashSet<string> _uncheckedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CleanupPreviewFile> _previewFiles = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
     private bool _isMeasuring;
     private bool _isCleaning;
     private string _statusText = "Нажмите «Анализировать», чтобы увидеть объём мусора";
     private string _selectedSizeText = "0 Б";
     private string _reportText = string.Empty;
-    private bool _useRecycleBin = true;
 
     public CleanupViewModel(bool recommended, AppLog log, AppSettings? settings = null,
         CleanupMeasurementCache? cache = null)
@@ -29,7 +31,11 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
         _log = log;
         // U-10: кэш измерений общий для обеих вкладок очистки (создаётся в MainViewModel).
         _cache = cache ?? new CleanupMeasurementCache();
-        _engine = new CleanupEngine(log, settings);
+        _settings = settings ?? new AppSettings();
+        _settings.UseRecycleBinChanged += () => OnPropertyChanged(nameof(UseRecycleBin));
+        _settings.ExclusionsChanged += InvalidateMeasurements;
+        _measurer = new CleanupMeasurer(_settings);
+        _engine = new CleanupEngine(log, _settings);
         _engine.TargetStarted += (category, target) =>
             Application.Current?.Dispatcher.BeginInvoke(() => StatusText = $"Удаляю: {target.DisplayName}");
 
@@ -39,7 +45,7 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
 
         MeasureCommand = new Mvvm.AsyncRelayCommand(MeasureAsync, () => !IsMeasuring && !IsCleaning);
         CancelCommand = new Mvvm.RelayCommand(() => _cts?.Cancel(), () => IsMeasuring || IsCleaning);
-        CleanCommand = new Mvvm.AsyncRelayCommand(CleanAsync, () => Categories.Any(c => c.IsSelected) && !IsMeasuring && !IsCleaning);
+        CleanCommand = new Mvvm.AsyncRelayCommand(CleanAsync, () => Categories.Any(c => c.IsSelected && c.HasSelectedTargets) && !IsBusy);
         SelectAllCommand = new Mvvm.RelayCommand(_ => SetAll(true), _ => !IsMeasuring && !IsCleaning);
         SelectNoneCommand = new Mvvm.RelayCommand(_ => SetAll(false), _ => !IsMeasuring && !IsCleaning);
         ToggleExpandCommand = new Mvvm.RelayCommand(ToggleExpand);
@@ -80,6 +86,7 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
             if (!SetProperty(ref _isMeasuring, value)) return;
             RefreshCommands();
             OnPropertyChanged(nameof(IsBusy));
+            OnPropertyChanged(nameof(IsIdle));
         }
     }
 
@@ -91,6 +98,7 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
             if (!SetProperty(ref _isCleaning, value)) return;
             RefreshCommands();
             OnPropertyChanged(nameof(IsBusy));
+            OnPropertyChanged(nameof(IsIdle));
         }
     }
 
@@ -99,11 +107,16 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
 
     public bool UseRecycleBin
     {
-        get => _useRecycleBin;
-        set => SetProperty(ref _useRecycleBin, value);
+        get => _settings.UseRecycleBin;
+        set
+        {
+            if (_settings.UseRecycleBin == value) return;
+            _settings.UseRecycleBin = value;
+            _settings.Save();
+        }
     }
 
-    private long EstimateSelectedSize() => Categories.Where(c => c.IsSelected).Sum(c => c.TotalSize);
+    private long EstimateSelectedSize() => Categories.Where(c => c.IsSelected).Sum(c => c.SelectedSize);
 
     public string StatusText
     {
@@ -138,6 +151,27 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
         SelectedSizeText = Format.Bytes(EstimateSelectedSize());
         OnPropertyChanged(nameof(CleanButtonText));
         CleanCommand.RaiseCanExecuteChanged();
+    }
+
+    internal bool IsFileSelected(string path) => !_uncheckedFiles.Contains(path);
+
+    internal CleanupPreviewFile GetPreviewFile(string path, long size)
+    {
+        if (!_previewFiles.TryGetValue(path, out CleanupPreviewFile? file))
+        {
+            file = new CleanupPreviewFile(path, size, _uncheckedFiles, NotifySelectionChanged);
+            _previewFiles.Add(path, file);
+        }
+
+        return file;
+    }
+
+    private void RefreshPreviews()
+    {
+        _previewFiles.Clear();
+        foreach (CategoryViewModel category in Categories)
+            category.Refresh();
+        _uncheckedFiles.IntersectWith(_previewFiles.Keys);
     }
 
     private void SetAll(bool value)
@@ -222,11 +256,11 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
                 target.Note = measurement.Note;
                 target.IsAccessible = measurement.IsAccessible;
                 target.FilePaths = measurement.FilePaths;
+                target.FileSizes = measurement.FileSizes;
                 _cache.Store(target);
             }
 
-            foreach (CategoryViewModel category in Categories)
-                category.Refresh();
+            RefreshPreviews();
 
             long total = Categories.Sum(c => c.TotalSize);
             string basis = total > 0
@@ -243,8 +277,7 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            foreach (CategoryViewModel category in Categories)
-                category.Refresh();
+            RefreshPreviews();
             NotifySelectionChanged();
             StatusText = "Анализ отменён";
         }
@@ -272,28 +305,43 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
 
     private async Task CleanAsync()
     {
-        long planned = Categories.Where(c => c.IsSelected).Sum(c => c.TotalSize);
-        if (planned <= 0)
-        {
-            StatusText = "Нечего очищать — выберите категории с содержимым";
-            return;
-        }
+        List<CategoryViewModel> selected = Categories.Where(c => c.IsSelected && c.HasSelectedTargets).ToList();
+        if (selected.Count == 0) return;
 
-        List<CategoryViewModel> selected = Categories.Where(c => c.IsSelected).ToList();
-        long objects = selected.Sum(c => c.Category.TotalItems);
+        long planned = selected.Sum(c => c.SelectedSize);
+        long objects = selected.Sum(c => c.SelectedItems);
+        bool useRecycleBin = UseRecycleBin;
+        string[] keptFiles = _uncheckedFiles.ToArray();
+        List<CleanupCategory> categories = selected.Select(category =>
+        {
+            CleanupCategory plan = Clone(category.Category);
+            plan.IsSelected = true;
+            plan.Targets.AddRange(category.SelectedTargets());
+            return plan;
+        }).ToList();
         string names = string.Join(", ", selected.Select(c => c.Title).Take(6));
         if (selected.Count > 6) names += $" и ещё {selected.Count - 6}";
+
+        CleanupTarget[] targets = categories.SelectMany(category => category.Targets).ToArray();
+        bool containsFileCleanup = targets.Any(target => target.FilePaths.Count > 0 ||
+            !target.Path.StartsWith("::", StringComparison.Ordinal));
+        bool containsSystemCleanup = targets.Any(target =>
+            target.Path is "::recyclebin" or "::restorepoints" or "::winsxs" or "::hibernation");
+
+        string effects = containsFileCleanup
+            ? useRecycleBin ? "Файлы будут перемещены в корзину.\n"
+                : "ВНИМАНИЕ: файлы будут удалены безвозвратно.\n"
+            : string.Empty;
+        if (containsSystemCleanup)
+            effects += "Выбранные системные операции могут привести к необратимым изменениям.\n";
 
         // F-02: в подтверждении видно не только количество категорий, но и что именно удаляется.
         MessageBoxResult confirmation = MessageBox.Show(
             $"Будет очищено категорий: {selected.Count}\n" +
             $"Что удаляется: {names}\n" +
             (objects > 0 ? $"Объектов в них: {Format.Count(objects)}\n" : string.Empty) +
-            $"Планируется освободить: {Format.Bytes(planned)}\n\n" +
-            (_useRecycleBin
-                ? "Файлы будут перемещены в корзину — при необходимости их можно восстановить."
-                : "ВНИМАНИЕ: файлы будут удалены безвозвратно, восстановить их не получится.") +
-            "\n\nПродолжить?",
+            $"Оценка объёма: {Format.Bytes(planned)}\n\n" +
+            effects + "\nПродолжить?",
             "Подтверждение очистки",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -301,24 +349,22 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
 
         if (confirmation != MessageBoxResult.Yes) return;
 
+        _cts = new CancellationTokenSource();
         IsCleaning = true;
         StatusText = "Очищаю…";
-        _cts = new CancellationTokenSource();
 
         try
         {
-            // После удаления цели обновляются измерением заново, поэтому состояние
-            // «ещё не измерялось» больше не блокирует повторную очистку.
-            var categories = Categories.Select(c => c.Category).ToList();
             CleanupSession session = await _engine.ExecuteAsync(categories, new DeleteOptions
             {
-                UseRecycleBin = _useRecycleBin
+                UseRecycleBin = useRecycleBin,
+                KeepFiles = keptFiles
             }, _cts.Token);
 
             // U-03: раньше здесь были только суммарные цифры, а причины (в том числе
             // «Требуются права администратора») оставались в журнале. Теперь частичный сбой
             // и прерывание видны прямо в статусе, а подробности — в отчёте ниже.
-            bool interrupted = session.Reports.SelectMany(r => r.Results)
+            bool interrupted = _cts.IsCancellationRequested || session.Reports.SelectMany(r => r.Results)
                 .Any(r => r.Error?.Contains("прерван", StringComparison.OrdinalIgnoreCase) == true);
             int problems = session.FailedCount + session.ProtectedCount;
 
@@ -341,14 +387,17 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
             // Пересчитываем цели: иначе остаются старые размеры и повторная очистка врёт.
             // U-10: после очистки числа обязательно свежие — кэш сбрасываем и наполняем заново.
             _cache.Reset();
+            if (interrupted)
+            {
+                StatusText += " · нажмите «Анализировать», чтобы обновить размеры";
+                return;
+            }
+
             await _measurer.MeasureAllAsync(Categories.Select(c => c.Category), CancellationToken.None);
 
-            foreach (CategoryViewModel category in Categories)
-            {
-                category.Refresh();
-                foreach (CleanupTarget target in category.Category.Targets)
-                    _cache.Store(target);
-            }
+            RefreshPreviews();
+            foreach (CleanupTarget target in Categories.SelectMany(category => category.Category.Targets))
+                _cache.Store(target);
 
             NotifySelectionChanged();
 
@@ -433,6 +482,7 @@ public sealed class CleanupViewModel : Mvvm.ObservableObject
     }
 
     private static bool IsProblem(CleanupResult result) =>
+        result.Error is not null ||
         result.Outcome is CleanupOutcome.Failed or CleanupOutcome.Protected or CleanupOutcome.Skipped;
 
     private static string FailureText(CleanupResult result)
@@ -477,7 +527,11 @@ public sealed class CategoryViewModel : Mvvm.ObservableObject
     public string RiskText => Category.RiskText;
     public bool IsHighRisk => Category.Risk == RiskLevel.High;
     public bool IsMediumRisk => Category.Risk == RiskLevel.Medium;
-    public bool HasContent => Category.HasContent;
+    public bool HasContent => Category.HasContent || Category.Targets.Any(t => t.Exists && t.Path == "::winsxs");
+    internal bool HasSelectedTargets => SelectedItems > 0 || SelectedSize > 0 ||
+        Category.Targets.Any(t => t.Exists && t.Path == "::winsxs");
+    internal long SelectedSize => Category.TotalSize - Targets.Sum(t => t.UncheckedSize);
+    internal long SelectedItems => Category.TotalItems - Targets.Sum(t => t.UncheckedCount);
     public bool IsRecommended => Category.Recommended;
 
     public ObservableCollection<TargetViewModel> Targets { get; } = new();
@@ -500,11 +554,37 @@ public sealed class CategoryViewModel : Mvvm.ObservableObject
         set => SetProperty(ref _expanded, value);
     }
 
+    internal IEnumerable<CleanupTarget> SelectedTargets()
+    {
+        foreach (CleanupTarget target in Category.Targets)
+        {
+            if (target.FilePaths.Count == 0)
+            {
+                if (!target.Path.StartsWith("::", StringComparison.Ordinal) ||
+                    target.Path is "::recyclebin" or "::restorepoints" or "::winsxs" or "::hibernation")
+                    yield return target;
+                continue;
+            }
+
+            List<string> selected = target.FilePaths.Where(_owner.IsFileSelected).ToList();
+            if (selected.Count == 0) continue;
+
+            yield return new CleanupTarget
+            {
+                Path = target.Path,
+                DisplayName = target.DisplayName,
+                Kind = target.Kind,
+                FilePaths = selected
+            };
+        }
+    }
+
     public void Refresh()
     {
         Targets.Clear();
-        foreach (CleanupTarget target in Category.Targets.Where(t => t.Exists && (t.Size > 0 || t.ItemCount > 0)))
-            Targets.Add(new TargetViewModel(target));
+        foreach (CleanupTarget target in Category.Targets.Where(t =>
+                     t.Exists && (t.Size > 0 || t.ItemCount > 0 || t.Path == "::winsxs")))
+            Targets.Add(new TargetViewModel(target, _owner));
 
         TargetCount = Targets.Count;
         OnPropertyChanged(nameof(SizeText));
@@ -532,32 +612,51 @@ public sealed class CategoryViewModel : Mvvm.ObservableObject
 
 public sealed class TargetViewModel
 {
-    public TargetViewModel(CleanupTarget target)
+    internal TargetViewModel(CleanupTarget target, CleanupViewModel owner)
     {
-        Path = target.FilePaths.Count > 0
-            ? target.FilePaths[0]
-            : target.Path;
-        SizeText = Core.Util.Format.Bytes(target.Size);
-        Name = target.DisplayName;
+        Path = target.FilePaths.Count > 0 ? target.DisplayName : target.Path;
+        SizeText = Format.Bytes(target.Size);
         Note = target.Note ?? string.Empty;
-
-        if (target.FilePaths.Count > 0)
-        {
-            // Показываем первые крупные файлы, чтобы было понятно, что именно удалится.
-            Preview = target.FilePaths
-                .Take(25)
-                .Select(p => $"{Core.Util.Format.Bytes(new FileInfo(p).Length)}  {p}")
-                .ToList();
-            PreviewNote = target.FilePaths.Count > 25
-                ? $"\n… и ещё {target.FilePaths.Count - 25}"
-                : string.Empty;
-        }
+        Preview = target.FilePaths.Select(path => owner.GetPreviewFile(path, target.FileSizes.GetValueOrDefault(path))).ToList();
     }
 
-    public string Name { get; }
     public string Path { get; }
     public string SizeText { get; }
     public string Note { get; }
-    public IReadOnlyList<string> Preview { get; } = Array.Empty<string>();
-    public string PreviewNote { get; } = string.Empty;
+    public IReadOnlyList<CleanupPreviewFile> Preview { get; }
+    public bool HasPreview => Preview.Count > 0;
+    internal int UncheckedCount => Preview.Count(file => !file.IsSelected);
+    internal long UncheckedSize => Preview.Where(file => !file.IsSelected).Sum(file => file.Size);
+}
+
+public sealed class CleanupPreviewFile : Mvvm.ObservableObject
+{
+    private readonly HashSet<string> _uncheckedFiles;
+    private readonly Action _selectionChanged;
+
+    internal CleanupPreviewFile(string path, long size, HashSet<string> uncheckedFiles, Action selectionChanged)
+    {
+        Path = path;
+        Size = size;
+        _uncheckedFiles = uncheckedFiles;
+        _selectionChanged = selectionChanged;
+    }
+
+    public string Path { get; }
+    public string Name => System.IO.Path.GetFileName(Path);
+    internal long Size { get; }
+    public string SizeText => Format.Bytes(Size);
+
+    public bool IsSelected
+    {
+        get => !_uncheckedFiles.Contains(Path);
+        set
+        {
+            if (value == IsSelected) return;
+            if (value) _uncheckedFiles.Remove(Path);
+            else _uncheckedFiles.Add(Path);
+            OnPropertyChanged();
+            _selectionChanged();
+        }
+    }
 }

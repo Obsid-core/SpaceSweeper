@@ -2,16 +2,25 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using SpaceSweeper.App.Controls;
 
 namespace SpaceSweeper.App;
 
 public partial class SettingsWindow : Window
 {
-    private readonly Point _sourceOnScreen;
-    private readonly bool _animate;
+    private const double BackdropBlurRadius = 12;
+    private static readonly TimeSpan OpenDuration = TimeSpan.FromMilliseconds(225);
+    private static readonly TimeSpan CloseDuration = TimeSpan.FromMilliseconds(175);
 
-    internal SettingsWindow(Window owner, FrameworkElement ownerSurface, FrameworkElement source)
+    private readonly UIElement _background;
+    private readonly bool _animate;
+    private BlurEffect? _backdropBlur;
+    private Effect? _previousBackgroundEffect;
+    private bool _animateBlur;
+    private bool _closing;
+
+    internal SettingsWindow(Window owner, FrameworkElement ownerSurface)
     {
         InitializeComponent();
         Owner = owner;
@@ -26,10 +35,11 @@ public partial class SettingsWindow : Window
         Top = topLeft.Y;
         Width = ownerSurface.ActualWidth;
         Height = ownerSurface.ActualHeight;
-        SettingsCard.Width = Math.Min(700, Width - 48);
-        SettingsCard.Height = Math.Min(590, Height - 48);
+        const double edgeInset = 24;
+        SettingsCard.Width = Math.Max(0, Math.Min(660, Width - 2 * edgeInset));
+        SettingsCard.Height = Math.Max(0, Math.Min(560, Height - 2 * edgeInset));
 
-        _sourceOnScreen = source.PointToScreen(new Point(source.ActualWidth / 2, source.ActualHeight / 2));
+        _background = owner.Content as UIElement ?? ownerSurface;
         _animate = PageTitle.TransitionsEnabled;
         if (_animate)
         {
@@ -41,33 +51,75 @@ public partial class SettingsWindow : Window
     private void OnContentRendered(object? sender, EventArgs e)
     {
         ContentRendered -= OnContentRendered;
+        ApplyBackgroundBlur();
         if (ShowActivated) CloseButton.Focus();
         if (!_animate) return;
 
-        Point source = SettingsCard.PointFromScreen(_sourceOnScreen);
-        var duration = TimeSpan.FromMilliseconds(420);
-        Animate(CardOffset, TranslateTransform.XProperty, source.X - SettingsCard.ActualWidth / 2, 0, duration);
-        Animate(CardOffset, TranslateTransform.YProperty, source.Y - SettingsCard.ActualHeight / 2, 0, duration);
-        Animate(CardScale, ScaleTransform.ScaleXProperty, 0.06, 1, duration);
-        Animate(CardScale, ScaleTransform.ScaleYProperty, 0.06, 1, duration);
-        SettingsCard.Opacity = 1;
-        Backdrop.Opacity = 1;
-        Animate(SettingsCard, OpacityProperty, 0, 1, TimeSpan.FromMilliseconds(260));
-        Animate(Backdrop, OpacityProperty, 0, 1, TimeSpan.FromMilliseconds(330));
+        Animate(CardOffset, TranslateTransform.YProperty, 10, 0, OpenDuration);
+        Animate(SettingsCard, OpacityProperty, 0, 1, OpenDuration);
+        Animate(Backdrop, OpacityProperty, 0, 1, OpenDuration);
     }
 
-    private static void Animate(IAnimatable target, DependencyProperty property, double from, double to, TimeSpan duration)
+    private void ApplyBackgroundBlur()
     {
-        target.BeginAnimation(property, new DoubleAnimation(from, to, duration)
+        if (!ShowActivated || SystemParameters.HighContrast) return;
+
+        _animateBlur = _animate && RenderCapability.Tier != 0;
+        _previousBackgroundEffect = _background.Effect;
+        _backdropBlur = new BlurEffect
         {
-            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
+            Radius = _animateBlur ? 0 : BackdropBlurRadius,
+            RenderingBias = RenderingBias.Performance
+        };
+        _background.SetCurrentValue(EffectProperty, _backdropBlur);
+        if (_animateBlur)
+            Animate(_backdropBlur, BlurEffect.RadiusProperty, 0, BackdropBlurRadius, OpenDuration);
+    }
+
+    private void RequestClose()
+    {
+        if (_closing) return;
+        if (!_animate || !IsVisible || SettingsCard.Opacity <= 0)
+        {
+            Close();
+            return;
+        }
+
+        _closing = true;
+        SettingsCard.IsHitTestVisible = false;
+        Animate(CardOffset, TranslateTransform.YProperty, CardOffset.Y, 7, CloseDuration);
+        Animate(Backdrop, OpacityProperty, Backdrop.Opacity, 0, CloseDuration);
+        if (_animateBlur && _backdropBlur is { } blur)
+            Animate(blur, BlurEffect.RadiusProperty, blur.Radius, 0, CloseDuration);
+        Animate(SettingsCard, OpacityProperty, SettingsCard.Opacity, 0, CloseDuration, (_, _) =>
+        {
+            if (IsVisible) Close();
         });
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_backdropBlur is not null && ReferenceEquals(_background.Effect, _backdropBlur))
+            _background.SetCurrentValue(EffectProperty, _previousBackgroundEffect);
+        base.OnClosed(e);
+    }
 
-    private void OnBackdropClick(object sender, MouseButtonEventArgs e) => Close();
+    private static void Animate(IAnimatable target, DependencyProperty property, double from, double to,
+        TimeSpan duration, EventHandler? completed = null)
+    {
+        ((DependencyObject)target).SetValue(property, to);
+        var transition = new DoubleAnimation(from, to, duration)
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop
+        };
+        if (completed is not null) transition.Completed += completed;
+        target.BeginAnimation(property, transition);
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => RequestClose();
+
+    private void OnBackdropClick(object sender, MouseButtonEventArgs e) => RequestClose();
 
     private void OnChangesClick(object sender, RoutedEventArgs e) =>
         SetChangesVisible(ChangesContent.Visibility != Visibility.Visible);
@@ -84,9 +136,15 @@ public partial class SettingsWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (_closing)
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Key.Escape) return;
         e.Handled = true;
         if (ChangesContent.Visibility == Visibility.Visible) SetChangesVisible(false);
-        else Close();
+        else RequestClose();
     }
 }

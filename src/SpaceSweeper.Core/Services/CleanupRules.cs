@@ -167,7 +167,7 @@ public static class CleanupRules
             false, RiskLevel.Medium, new[] { "::olddownloads" }));
 
         list.Add(Category("large-files", "Большие файлы (свыше 1 ГБ)",
-            "Крупные файлы, которые можно удалить вручную. Приложение покажет список — выбор за вами.",
+            "Крупные файлы для ручного выбора. Распознанные игровые папки исключаются из списка.",
             false, RiskLevel.Medium, new[] { "::largefiles" }));
 
         list.Add(Category("duplicates", "Дубликаты файлов",

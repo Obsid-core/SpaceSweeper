@@ -29,6 +29,7 @@ public sealed class CleanupMeasurementCache
         public string? Note;
         public bool Accessible;
         public List<string> FilePaths = new();
+        public Dictionary<string, long> FileSizes = new(StringComparer.OrdinalIgnoreCase);
         public DateTime MeasuredAt;
     }
 
@@ -55,6 +56,7 @@ public sealed class CleanupMeasurementCache
         target.Note = snapshot.Note;
         target.IsAccessible = snapshot.Accessible;
         target.FilePaths = new List<string>(snapshot.FilePaths);
+        target.FileSizes = new Dictionary<string, long>(snapshot.FileSizes, StringComparer.OrdinalIgnoreCase);
         Hits++;
         return true;
     }
@@ -70,6 +72,7 @@ public sealed class CleanupMeasurementCache
             Note = target.Note,
             Accessible = target.IsAccessible,
             FilePaths = new List<string>(target.FilePaths),
+            FileSizes = new Dictionary<string, long>(target.FileSizes, StringComparer.OrdinalIgnoreCase),
             MeasuredAt = DateTime.UtcNow
         };
     }

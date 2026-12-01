@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SpaceSweeper.Core.Models;
 using SpaceSweeper.Core.Util;
@@ -12,12 +13,19 @@ public sealed class DeleteOptions
     /// <summary>Удалять только файлы, но не корневые папки категории.</summary>
     public bool KeepCategoryFolders { get; init; } = true;
 
+    public IReadOnlyCollection<string> KeepFiles { get; init; } = Array.Empty<string>();
+
     public TimeSpan RecycleBinTimeout { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>Безопасное удаление: корзина, проверка защиты, журнал и отчёт по каждому пути.</summary>
 public sealed class CleanupEngine
 {
+    private static readonly string UserProfile = Paths.Normalize(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    private static readonly string[] NeverTouch = CleanupRules.NeverTouch.Select(Paths.Normalize)
+        .Where(path => path.Length > 0).ToArray();
+
     private readonly AppLog _log;
     private readonly AppSettings? _settings;
 
@@ -34,6 +42,7 @@ public sealed class CleanupEngine
         DeleteOptions options, CancellationToken token = default)
     {
         var session = new CleanupSession();
+        var keptFiles = new KeptFiles(options.KeepFiles);
 
         // Опираемся на выбор пользователя, а не на ранее измеренные размеры:
         // иначе очистка молча ничего не делает, если измерение не запускали.
@@ -49,13 +58,8 @@ public sealed class CleanupEngine
             foreach (CleanupTarget target in category.Targets)
             {
                 if (token.IsCancellationRequested) break;
-                if (target.Path is "::recyclebin" or "::restorepoints" or "::winsxs" or "::hibernation")
-                {
-                    report.Results.Add(HandleSpecial(target, options));
-                    continue;
-                }
-
-                if (!Paths.Exists(target.Path) && target.FilePaths.Count == 0)
+                bool special = target.Path is "::recyclebin" or "::restorepoints" or "::winsxs" or "::hibernation";
+                if (!special && !Paths.Exists(target.Path) && target.FilePaths.Count == 0)
                 {
                     // Цель-маркер («Большие файлы», «Дубликаты», «Старые загрузки») получает путь
                     // вида «::largefiles», а чистить её можно только по списку из измерения.
@@ -77,8 +81,9 @@ public sealed class CleanupEngine
                 }
 
                 TargetStarted?.Invoke(category, target);
-                CleanupResult result = await Task.Run(() => ProcessTarget(target, options, token), token)
-                    .ConfigureAwait(false);
+                CleanupResult result = special
+                    ? await Task.Run(() => HandleSpecialAsync(target, token)).ConfigureAwait(false)
+                    : await Task.Run(() => ProcessTarget(target, options, keptFiles, token)).ConfigureAwait(false);
                 TargetFinished?.Invoke(category, target);
                 report.Results.Add(result);
                 _log.Write("cleanup", $"{category.Title} | {target.Path} | {result.Outcome} | {result.FreedBytes} | {result.Error}");
@@ -90,313 +95,254 @@ public sealed class CleanupEngine
         return session;
     }
 
-    private CleanupResult ProcessTarget(CleanupTarget target, DeleteOptions options, CancellationToken token)
+    private CleanupResult ProcessTarget(CleanupTarget target, DeleteOptions options, KeptFiles keptFiles, CancellationToken token)
     {
         string path = Paths.Expand(target.Path);
 
-        if (_settings?.IsExcluded(path) == true)
+        if (!path.StartsWith("::", StringComparison.Ordinal))
         {
-            return new CleanupResult
-            {
-                Path = path,
-                Outcome = CleanupOutcome.Protected,
-                Error = "Исключено пользователем в настройках"
-            };
+            string? protection = GetProtection(path, keptFiles);
+            if (protection is not null)
+                return new CleanupResult { Path = path, Outcome = CleanupOutcome.Protected, Error = protection };
         }
 
-        if (IsBlockedPath(path))
-        {
-            return new CleanupResult
-            {
-                Path = path,
-                Outcome = CleanupOutcome.Protected,
-                Error = "Защищённый системный путь"
-            };
-        }
-
-        if (IsReparsePoint(path))
-        {
-            // Цель — junction или символьная ссылка: удаление ушло бы в реальную папку
-            // за ссылкой, поэтому отказываемся (C-05).
-            return new CleanupResult
-            {
-                Path = path,
-                Outcome = CleanupOutcome.Protected,
-                Error = "Цель является точкой повторной обработки (ссылка или junction): удаление не выполняется"
-            };
-        }
-
-        // Для найденных измерением наборов (старые загрузки, большие файлы, дубликаты)
-        // удаляем ровно эти файлы: сам путь-маркер на диске не существует (C-01).
         if (target.FilePaths.Count > 0)
-            return ProcessExplicitFiles(target.FilePaths, options, token);
+            return ProcessBatch(target.DisplayName, options, keptFiles, token, batch =>
+            {
+                foreach (string file in target.FilePaths.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (token.IsCancellationRequested) break;
+                    if (GetProtection(file, keptFiles) is not null)
+                    {
+                        batch.Protected++;
+                        continue;
+                    }
 
-        if (Directory.Exists(path) || File.Exists(path))
-        {
-            return Directory.Exists(path)
-                ? ProcessDirectory(path, target, options, token)
-                : ProcessFile(path, options);
-        }
+                    try
+                    {
+                        var info = new FileInfo(Paths.ToLong(file));
+                        if (info.Exists) batch.Entries.Add(new DeletionEntry(file, info.Length, 1, false));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        batch.Failed++;
+                    }
+                }
+            });
+
+        if (token.IsCancellationRequested)
+            return Interrupted(path, 0, 0, 0);
+        if (Directory.Exists(path))
+            return ProcessBatch(path, options, keptFiles, token, batch => PlanDirectory(path, batch, options, keptFiles, token));
+        if (File.Exists(path))
+            return ProcessFile(path, options);
 
         return new CleanupResult { Path = path, Outcome = CleanupOutcome.Skipped, Error = "Не найдено" };
     }
 
-    /// <summary>Точка повторной обработки: junction, символическая ссылка, mount point.</summary>
+    private string? GetProtection(string path, KeptFiles keptFiles)
+    {
+        if (IsBlockedPath(path)) return "Защищённый системный путь";
+        if (_settings?.IsExcluded(path) == true) return "Исключено пользователем в настройках";
+        if (keptFiles.Contains(path)) return "Файл снят с выбора в предпросмотре";
+
+        string? current = Path.GetFullPath(Paths.WithoutLongPrefix(path));
+        while (current is not null)
+        {
+            if (IsReparsePoint(current)) return "Путь проходит через ссылку или junction либо недоступен";
+            current = Path.GetDirectoryName(current);
+        }
+
+        return null;
+    }
+
     private static bool IsReparsePoint(string path)
     {
+        try { return File.GetAttributes(Paths.ToLong(path)).HasFlag(FileAttributes.ReparsePoint); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    private sealed class KeptFiles
+    {
+        private readonly HashSet<string> _files = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _directories = new(StringComparer.Ordinal);
+
+        public KeptFiles(IEnumerable<string> paths)
+        {
+            foreach (string path in paths)
+            {
+                string normalized = Paths.NormalizeForCleanup(path);
+                if (normalized.Length == 0) continue;
+                _files.Add(normalized);
+                string parent = Paths.ParentOfNormalized(normalized);
+                while (parent.Length > 0 && _directories.Add(parent))
+                    parent = Paths.ParentOfNormalized(parent);
+            }
+        }
+
+        public bool Contains(string path) => _files.Count > 0 && _files.Contains(Paths.NormalizeForCleanup(path));
+
+        public bool IsInside(string directory) =>
+            _directories.Count > 0 && _directories.Contains(Paths.NormalizeForCleanup(directory));
+    }
+
+    private sealed record DeletionEntry(string Path, long Size, long Count, bool IsDirectory);
+
+    private sealed class DeletionBatch
+    {
+        public List<DeletionEntry> Entries { get; } = new();
+        public int Protected { get; set; }
+        public int Failed { get; set; }
+    }
+
+    // Папка может попасть в план только после проверки всех детей.
+    private void PlanDirectory(string directory, DeletionBatch batch, DeleteOptions options,
+        KeptFiles keptFiles, CancellationToken token, bool isRoot = true)
+    {
+        int start = batch.Entries.Count;
+        int previousProtected = batch.Protected;
+        int previousFailed = batch.Failed;
         try
         {
-            return File.GetAttributes(Paths.ToLong(path)).HasFlag(FileAttributes.ReparsePoint);
+            foreach (FileSystemInfo entry in new DirectoryInfo(Paths.ToLong(directory)).EnumerateFileSystemInfos())
+            {
+                if (token.IsCancellationRequested) return;
+                string path = Paths.WithoutLongPrefix(entry.FullName);
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || IsBlockedPath(path) ||
+                    _settings?.IsExcluded(path) == true || keptFiles.Contains(path))
+                {
+                    batch.Protected++;
+                    continue;
+                }
+
+                if (entry is DirectoryInfo)
+                    PlanDirectory(path, batch, options, keptFiles, token, isRoot: false);
+                else if (entry is FileInfo file)
+                    batch.Entries.Add(new DeletionEntry(path, file.Length, 1, false));
+            }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Прочитать атрибуты не удалось (маркер, недоступный путь) — считаем обычным путём:
-            // остальные проверки защиты продолжают действовать.
-            return false;
+            batch.Failed++;
+        }
+
+        if (isRoot || token.IsCancellationRequested || batch.Protected != previousProtected ||
+            batch.Failed != previousFailed || _settings?.ContainsExclusion(directory) == true || keptFiles.IsInside(directory))
+            return;
+
+        if (options.UseRecycleBin)
+        {
+            long size = 0;
+            long count = 0;
+            for (int i = start; i < batch.Entries.Count; i++)
+            {
+                size += batch.Entries[i].Size;
+                count += batch.Entries[i].Count;
+            }
+            batch.Entries.RemoveRange(start, batch.Entries.Count - start);
+            batch.Entries.Add(new DeletionEntry(directory, size, count, true));
+        }
+        else
+        {
+            batch.Entries.Add(new DeletionEntry(directory, 0, 0, true));
         }
     }
 
-    /// <summary>Удаляет перечисленные файлы (с пакетной отправкой в корзину при необходимости).</summary>
-    private CleanupResult ProcessExplicitFiles(IReadOnlyList<string> files, DeleteOptions options, CancellationToken token)
+    private CleanupResult ProcessBatch(string path, DeleteOptions options, KeptFiles keptFiles, CancellationToken token,
+        Action<DeletionBatch> prepare)
     {
+        var batch = new DeletionBatch();
+        prepare(batch);
+
         long freed = 0;
         long moved = 0;
         long count = 0;
-        int failed = 0;
-
-        var existing = new List<(string Path, long Size)>();
-        foreach (string file in files)
+        var recycle = new List<DeletionEntry>();
+        foreach (DeletionEntry entry in batch.Entries)
         {
             if (token.IsCancellationRequested) break;
-
-            // Измеренный список не может обойти защиту системных путей (C-01).
-            if (IsBlockedPath(file))
+            if (GetProtection(entry.Path, keptFiles) is not null ||
+                (entry.IsDirectory && _settings?.ContainsExclusion(entry.Path) == true))
             {
-                failed++;
+                batch.Protected++;
                 continue;
             }
 
             try
             {
-                var info = new FileInfo(Paths.ToLong(file));
-                if (!info.Exists) continue;
-                if (info.IsReadOnly) info.IsReadOnly = false;
-                existing.Add((file, info.Length));
-            }
-            catch
-            {
-                failed++;
-            }
-        }
-
-        if (options.UseRecycleBin)
-        {
-            IReadOnlyCollection<string> movedPaths = SendManyToRecycleBin(existing.Select(e => e.Path).ToList());
-            var movedSet = new HashSet<string>(movedPaths, StringComparer.OrdinalIgnoreCase);
-
-            foreach ((string path, long size) in existing)
-            {
-                if (movedSet.Contains(path))
+                string longPath = Paths.ToLong(entry.Path);
+                if (!entry.IsDirectory)
                 {
-                    moved += size;
-                    count++;
+                    var info = new FileInfo(longPath);
+                    if (!info.Exists) continue;
+                    if (info.IsReadOnly) info.IsReadOnly = false;
                 }
-                else if (File.Exists(path))
+
+                if (options.UseRecycleBin)
                 {
-                    failed++;
-                }
-            }
-        }
-        else
-        {
-            foreach ((string path, long size) in existing)
-            {
-                if (token.IsCancellationRequested) break;
-                try
-                {
-                    File.Delete(Paths.ToLong(path));
-                    freed += size;
-                    count++;
-                }
-                catch
-                {
-                    failed++;
-                }
-            }
-        }
-
-        string label = existing.Count > 0 ? Paths.LeafName(existing[0].Path) : "файлы";
-
-        if (token.IsCancellationRequested)
-        {
-            // Отмена — это не успех: отчёт не должен говорить «удалено», если работу прервали (C-04).
-            return new CleanupResult
-            {
-                Path = label,
-                Outcome = CleanupOutcome.Failed,
-                FreedBytes = freed,
-                MovedBytes = moved,
-                DeletedCount = count,
-                Error = $"Очистка прервана пользователем: обработано файлов {count}"
-            };
-        }
-
-        return new CleanupResult
-        {
-            Path = label,
-            Outcome = failed == 0 ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
-            FreedBytes = freed,
-            MovedBytes = moved,
-            DeletedCount = count,
-            Error = failed > 0 ? $"Не удалось обработать файлов: {failed}" : null
-        };
-    }
-
-    private CleanupResult ProcessDirectory(string dir, CleanupTarget target, DeleteOptions options, CancellationToken token)
-    {
-        long freed = 0;
-        long moved = 0;
-        long count = 0;
-        int failed = 0;
-
-        // Внутри категории чистим содержимое, саму папку оставляем, чтобы приложения не ломались.
-        List<string> entries;
-        try
-        {
-            entries = Directory.EnumerateFileSystemEntries(Paths.ToLong(dir)).ToList();
-        }
-        catch (Exception ex)
-        {
-            return new CleanupResult
-            {
-                Path = dir,
-                Outcome = CleanupOutcome.Failed,
-                Error = ex.Message
-            };
-        }
-
-        // Сначала считаем размеры и отбрасываем символьные ссылки: они не наши.
-        var candidates = new List<string>(entries.Count);
-        long[] sizes = new long[entries.Count];
-        long[] counts = new long[entries.Count];
-
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (token.IsCancellationRequested) break;
-
-            string entry = entries[i];
-            try
-            {
-                if (Directory.Exists(entry))
-                {
-                    if (new DirectoryInfo(Paths.ToLong(entry)).Attributes.HasFlag(FileAttributes.ReparsePoint))
-                        continue;
-
-                    (long size, long items) = CleanupMeasurer.MeasureDirectory(entry);
-                    candidates.Add(entry);
-                    sizes[i] = size;
-                    counts[i] = items;
+                    recycle.Add(entry);
                 }
                 else
                 {
-                    var fi = new FileInfo(Paths.ToLong(entry));
-                    if (!fi.Exists) continue;
-                    if (fi.IsReadOnly) fi.IsReadOnly = false;
-                    candidates.Add(entry);
-                    sizes[i] = fi.Length;
-                    counts[i] = 1;
+                    if (entry.IsDirectory) Directory.Delete(longPath, recursive: false);
+                    else File.Delete(longPath);
+                    freed += entry.Size;
+                    count += entry.Count;
                 }
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                failed++;
+                batch.Failed++;
             }
         }
 
-        if (options.UseRecycleBin)
+        if (recycle.Count > 0 && !token.IsCancellationRequested)
         {
-            if (token.IsCancellationRequested)
+            var movedPaths = SendManyToRecycleBin(recycle.Select(entry => entry.Path).ToList())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (DeletionEntry entry in recycle)
             {
-                return new CleanupResult
+                if (movedPaths.Contains(entry.Path))
                 {
-                    Path = dir,
-                    Outcome = CleanupOutcome.Failed,
-                    Error = "Очистка прервана пользователем: удаление не выполнялось"
-                };
-            }
-
-            // Один пакетный вызов вместо отдельного STA-потока на каждый файл.
-            IReadOnlyCollection<string> movedPaths = SendManyToRecycleBin(candidates);
-            var movedSet = new HashSet<string>(movedPaths, StringComparer.OrdinalIgnoreCase);
-
-            for (int i = 0; i < entries.Count; i++)
-            {
-                string entry = entries[i];
-                if (!movedSet.Contains(entry)) continue;
-                moved += sizes[i];
-                count += counts[i];
-            }
-
-            foreach (string entry in candidates)
-            {
-                if (movedSet.Contains(entry)) continue;
-
-                // Файл мог исчезнуть сам — это не ошибка.
-                if (!File.Exists(entry) && !Directory.Exists(entry)) continue;
-
-                // Пользователь просил корзину: молча удалять безвозвратно нельзя.
-                failed++;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < entries.Count; i++)
-            {
-                if (token.IsCancellationRequested) break;
-                if (!candidates.Contains(entries[i])) continue;
-
-                try
-                {
-                    if (Directory.Exists(entries[i]))
-                        Directory.Delete(Paths.ToLong(entries[i]), true);
-                    else
-                        File.Delete(Paths.ToLong(entries[i]));
-
-                    freed += sizes[i];
-                    count += counts[i];
+                    moved += entry.Size;
+                    count += entry.Count;
                 }
-                catch
+                else if (File.Exists(entry.Path) || Directory.Exists(entry.Path))
                 {
-                    failed++;
+                    batch.Failed++;
                 }
             }
         }
 
-        if (token.IsCancellationRequested)
-        {
-            // Отмена во время удаления: отчитываемся как о неудаче и показываем,
-            // сколько объектов реально успели обработать (C-04).
-            return new CleanupResult
-            {
-                Path = dir,
-                Outcome = CleanupOutcome.Failed,
-                FreedBytes = freed,
-                MovedBytes = moved,
-                DeletedCount = count,
-                Error = $"Очистка прервана пользователем: обработано объектов {count}"
-            };
-        }
+        if (token.IsCancellationRequested) return Interrupted(path, freed, moved, count);
 
         return new CleanupResult
         {
-            Path = dir,
-            Outcome = failed == 0 ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
+            Path = path,
+            Outcome = batch.Failed > 0 || (batch.Protected > 0 && count == 0) ? CleanupOutcome.Failed
+                : options.UseRecycleBin ? CleanupOutcome.MovedToRecycleBin : CleanupOutcome.Deleted,
             FreedBytes = freed,
             MovedBytes = moved,
             DeletedCount = count,
-            Error = failed > 0 ? $"Не удалось обработать объектов: {failed}" : null
+            ProtectedItems = batch.Protected,
+            Error = batch.Failed > 0 || batch.Protected > 0
+                ? $"Не обработано объектов: {batch.Failed + batch.Protected} (защищено: {batch.Protected})"
+                : null
         };
     }
+
+    private static CleanupResult Interrupted(string path, long freed, long moved, long count) => new()
+    {
+        Path = path,
+        Outcome = CleanupOutcome.Failed,
+        FreedBytes = freed,
+        MovedBytes = moved,
+        DeletedCount = count,
+        Error = $"Очистка прервана пользователем: обработано объектов {count}"
+    };
 
     private CleanupResult ProcessFile(string file, DeleteOptions options)
     {
@@ -452,105 +398,102 @@ public sealed class CleanupEngine
         }
     }
 
-    private CleanupResult HandleSpecial(CleanupTarget target, DeleteOptions options)
+    private static async Task<CleanupResult> HandleSpecialAsync(CleanupTarget target, CancellationToken token)
     {
-        switch (target.Path)
+        if (token.IsCancellationRequested) return Interrupted(target.DisplayName, 0, 0, 0);
+
+        if (target.Path == "::recyclebin")
         {
-            case "::recyclebin":
+            (long size, long count) = RecycleBinInfo.GetSize();
+            bool ok = RecycleBinInfo.Empty();
+            return new CleanupResult
             {
-                (long size, long count) = RecycleBinInfo.GetSize();
-                bool ok = RecycleBinInfo.Empty();
-                return new CleanupResult
-                {
-                    Path = "Корзина",
-                    Outcome = ok ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
-                    FreedBytes = ok ? size : 0,
-                    DeletedCount = ok ? count : 0,
-                    Error = ok ? null : "Не удалось очистить корзину"
-                };
-            }
-            case "::restorepoints":
+                Path = "Корзина",
+                Outcome = ok ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
+                FreedBytes = ok ? size : 0,
+                DeletedCount = ok ? count : 0,
+                Error = ok ? null : "Не удалось очистить корзину"
+            };
+        }
+
+        (string title, string file, string arguments) = target.Path switch
+        {
+            "::restorepoints" => ("Точки восстановления", "vssadmin.exe", "delete shadows /all /quiet"),
+            "::winsxs" => ("Компоненты Windows (WinSxS)", "Dism.exe", "/Online /Cleanup-Image /StartComponentCleanup /Quiet"),
+            _ => ("Гибернация", "powercfg.exe", "/hibernate off")
+        };
+        try
+        {
+            string? error = await RunSystemToolAsync(file, arguments, token).ConfigureAwait(false);
+            return new CleanupResult
             {
-                bool ok = RunProcess("vssadmin.exe", "delete shadows /all /quiet");
-                return new CleanupResult
-                {
-                    Path = "Точки восстановления",
-                    Outcome = ok ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
-                    Error = ok ? null : "Требуются права администратора"
-                };
-            }
-            case "::winsxs":
-            {
-                bool ok = RunProcess("Dism.exe", "/Online /Cleanup-Image /StartComponentCleanup /Quiet");
-                return new CleanupResult
-                {
-                    Path = "Компоненты Windows (WinSxS)",
-                    Outcome = ok ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
-                    Error = ok ? null : "Требуются права администратора"
-                };
-            }
-            case "::hibernation":
-            {
-                bool ok = RunProcess("powercfg.exe", "/hibernate off");
-                return new CleanupResult
-                {
-                    Path = "Гибернация",
-                    Outcome = ok ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
-                    Error = ok ? null : "Требуются права администратора"
-                };
-            }
-            default:
-                return new CleanupResult
-                {
-                    Path = target.Path,
-                    Outcome = CleanupOutcome.Skipped,
-                    Error = "Не поддерживается"
-                };
+                Path = title,
+                Outcome = error is null ? CleanupOutcome.Deleted : CleanupOutcome.Failed,
+                Error = error
+            };
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return Interrupted(title, 0, 0, 0);
         }
     }
 
-    private static bool RunProcess(string file, string arguments)
+    internal static async Task<string?> RunSystemToolAsync(string file, string arguments, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo(file, arguments)
+            string executable = Path.Combine(Environment.SystemDirectory, file);
+            using var process = Process.Start(new ProcessStartInfo(executable, arguments)
             {
                 CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
+                UseShellExecute = false
+            });
 
-            using var process = System.Diagnostics.Process.Start(psi);
-            if (process is null) return false;
-            process.WaitForExit(120_000);
-            return process.HasExited && process.ExitCode == 0;
+            if (process is null) return "Не удалось запустить системную команду";
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            try
+            {
+                await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                await process.WaitForExitAsync().ConfigureAwait(false);
+
+                token.ThrowIfCancellationRequested();
+                return "Системная команда не завершилась за 2 минуты";
+            }
+
+            return process.ExitCode == 0 ? null
+                : $"Системная команда завершилась с кодом {process.ExitCode}. Проверьте права администратора";
         }
-        catch
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return false;
+            return $"Ошибка системной команды ({file}): {ex.Message}";
         }
     }
 
     /// <summary>Проверяет, что путь нельзя удалять даже если он попал в правило.</summary>
     public static bool IsBlockedPath(string path)
     {
-        string normalized = Paths.Normalize(path);
+        string normalized = Paths.NormalizeForCleanup(Paths.Expand(path));
         if (normalized.Length == 0) return true;
+        string name = normalized[(normalized.LastIndexOf('\\') + 1)..].TrimEnd('.', ' ');
+        if (SystemPaths.IsPagingOrHibernationFile(name)) return true;
 
         if (SystemPaths.IsProtected(normalized) && !SystemPaths.IsCleanableCache(normalized))
             return true;
 
-        string userProfile = Paths.Normalize(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-
         // Не трогаем корень профиля и системные корни дисков.
-        if (normalized.Equals(userProfile, StringComparison.Ordinal)) return true;
+        if (normalized.Equals(UserProfile, StringComparison.Ordinal)) return true;
         if (Paths.TrimTrailingSlash(normalized).Length <= 3) return true;
 
-        foreach (string never in CleanupRules.NeverTouch)
+        foreach (string forbidden in NeverTouch)
         {
-            string forbidden = Paths.Normalize(never);
-            if (forbidden.Length > 0 && normalized.Contains(forbidden, StringComparison.Ordinal)) return true;
+            if (normalized.Contains(forbidden, StringComparison.Ordinal)) return true;
         }
 
         return false;

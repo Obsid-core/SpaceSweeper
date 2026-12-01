@@ -219,9 +219,11 @@ public sealed class TreemapControl : FrameworkElement
 
         double fromOpacity = opening ? 0.28 : 1;
         double toOpacity = opening ? 1 : 0;
-        var fade = new DoubleAnimation(fromOpacity, toOpacity, TimeSpan.FromMilliseconds(240))
+        var duration = TimeSpan.FromMilliseconds(260);
+        var easing = new SineEase { EasingMode = EasingMode.EaseInOut };
+        var fade = new DoubleAnimation(fromOpacity, toOpacity, duration)
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            EasingFunction = easing
         };
         fade.Completed += (_, _) =>
         {
@@ -238,9 +240,9 @@ public sealed class TreemapControl : FrameworkElement
 
         void Animate(Animatable target, DependencyProperty property, double compact, double expanded) =>
             target.BeginAnimation(property, new DoubleAnimation(opening ? compact : expanded,
-                opening ? expanded : compact, TimeSpan.FromMilliseconds(240))
+                opening ? expanded : compact, duration)
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                EasingFunction = easing
             });
     }
 

@@ -22,12 +22,15 @@ public partial class App : Application
     /// <summary>Приложение запущено в автоматическом режиме (самопроверка) — без диалогов.</summary>
     public bool IsAutomatedRun { get; private set; }
 
-    internal void ApplyTheme(bool light)
+    internal AppTheme CurrentTheme { get; private set; } = AppTheme.Dark;
+
+    internal void ApplyTheme(AppTheme theme)
     {
         Resources.MergedDictionaries[0] = new ResourceDictionary
         {
-            Source = new Uri(light ? "Themes/LightPalette.xaml" : "Themes/DarkPalette.xaml", UriKind.Relative)
+            Source = new Uri($"/SpaceSweeper;component/Themes/{theme}Palette.xaml", UriKind.Relative)
         };
+        CurrentTheme = theme;
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -35,11 +38,17 @@ public partial class App : Application
         base.OnStartup(e);
 
         IsAutomatedRun = e.Args.Any(a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase));
-        bool lightTheme = IsAutomatedRun
-            ? e.Args.Any(a => string.Equals(a, "--light-theme", StringComparison.OrdinalIgnoreCase))
-            : Settings.UseLightTheme;
-        Settings.UseLightTheme = lightTheme;
-        if (lightTheme) ApplyTheme(true);
+        AppTheme theme = Settings.Theme switch
+        {
+            nameof(AppTheme.Turquoise) => AppTheme.Turquoise,
+            nameof(AppTheme.Light) => AppTheme.Light,
+            nameof(AppTheme.Dark) => AppTheme.Dark,
+            _ => Settings.UseLightTheme ? AppTheme.Light : AppTheme.Dark
+        };
+        if (IsAutomatedRun)
+            theme = e.Args.Any(a => string.Equals(a, "--light-theme", StringComparison.OrdinalIgnoreCase))
+                ? AppTheme.Light : AppTheme.Dark;
+        if (theme != AppTheme.Dark) ApplyTheme(theme);
 
         var bindingListener = new Diagnostics.BindingErrorListener();
         bindingListener.Attach();

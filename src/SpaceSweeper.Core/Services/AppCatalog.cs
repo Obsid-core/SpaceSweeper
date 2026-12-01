@@ -63,28 +63,27 @@ public sealed class AppCatalog
         "warframe", "path of exile", "rust", "terraria", "grand theft auto", "rockstar"
     };
 
-    public async Task BuildAsync(CancellationToken token = default)
+    public Task BuildAsync(CancellationToken token = default) => Task.Run(Build, token);
+
+    internal void Build()
     {
-        await Task.Run(() =>
-        {
-            _games.Clear();
-            _apps.Clear();
+        _games.Clear();
+        _apps.Clear();
 
-            Safe(ScanSteamLibraries);
-            Safe(ScanEpicGames);
-            Safe(ScanGogGalaxy);
-            Safe(ScanBattleNet);
-            Safe(ScanEaApp);
-            Safe(ScanUbisoft);
-            Safe(ScanXboxGames);
-            Safe(ScanGenericLauncherFolders);
-            Safe(ScanUninstallRegistry);
+        Safe(ScanSteamLibraries);
+        Safe(ScanEpicGames);
+        Safe(ScanGogGalaxy);
+        Safe(ScanBattleNet);
+        Safe(ScanEaApp);
+        Safe(ScanUbisoft);
+        Safe(ScanXboxGames);
+        Safe(ScanGenericLauncherFolders);
+        Safe(ScanUninstallRegistry);
 
-            DeduplicateGames();
+        DeduplicateGames();
 
-            _apps.Sort((a, b) => b.EstimatedSizeBytes.CompareTo(a.EstimatedSizeBytes));
-            _games.Sort((a, b) => b.SizeBytes.CompareTo(a.SizeBytes));
-        }, token).ConfigureAwait(false);
+        _apps.Sort((a, b) => b.EstimatedSizeBytes.CompareTo(a.EstimatedSizeBytes));
+        _games.Sort((a, b) => b.SizeBytes.CompareTo(a.SizeBytes));
     }
 
     /// <summary>Убирает повторяющиеся записи об играх из реестра и лаунчеров.</summary>

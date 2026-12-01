@@ -1,21 +1,19 @@
 <Window x:Class="SpaceSweeper.App.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:SpaceSweeper.App.Controls"
         Title="Настройки SpaceSweeper"
         WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" ShowInTaskbar="False"
         Background="Transparent" Foreground="{DynamicResource TextBrush}"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True"
         ContentRendered="OnContentRendered" PreviewKeyDown="OnPreviewKeyDown">
     <Grid ClipToBounds="True">
-        <Border x:Name="Backdrop" Background="#600E0910" MouseLeftButtonDown="OnBackdropClick" />
+        <Border x:Name="Backdrop" Background="#50080A10" MouseLeftButtonDown="OnBackdropClick" />
         <Border x:Name="SettingsCard" HorizontalAlignment="Center" VerticalAlignment="Center"
                 Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                BorderThickness="1" CornerRadius="18" RenderTransformOrigin="0.5,0.5">
+                BorderThickness="1" CornerRadius="16" KeyboardNavigation.TabNavigation="Cycle">
             <Border.RenderTransform>
-                <TransformGroup>
-                    <ScaleTransform x:Name="CardScale" />
-                    <TranslateTransform x:Name="CardOffset" />
-                </TransformGroup>
+                <TranslateTransform x:Name="CardOffset" />
             </Border.RenderTransform>
 
             <Grid>
@@ -24,7 +22,7 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Grid Margin="24,20,20,16">
+                <Grid Margin="18,16,16,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -46,7 +44,7 @@
                     </Button>
                 </Grid>
 
-                <ScrollViewer x:Name="SettingsContent" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,0,24,24">
+                <controls:SmoothScrollViewer x:Name="SettingsContent" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="16,0,16,16">
                     <StackPanel>
                         <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                             <StackPanel>
@@ -126,11 +124,22 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                </ScrollViewer>
+                </controls:SmoothScrollViewer>
 
-                <ScrollViewer x:Name="ChangesContent" Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                              Padding="24,0,24,24" Visibility="Collapsed">
+                <controls:SmoothScrollViewer x:Name="ChangesContent" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                              Padding="16,0,16,16" Visibility="Collapsed">
                     <StackPanel>
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Что изменилось в 1.4" Style="{StaticResource SectionText}" />
+                                <TextBlock Text="• Добавили бирюзовую тему и меню выбора темы. Настройки открываются по центру с размытием фона."
+                                           TextWrapping="Wrap" Margin="0,10,0,0" />
+                                <TextBlock Text="• Сделали плавнее переходы между разделами, прокрутку и появление результатов анализа."
+                                           TextWrapping="Wrap" Margin="0,8,0,0" />
+                                <TextBlock Text="• В предпросмотре очистки можно снять с выбора отдельные файлы. Улучшили обработку исключений и отмену системных операций."
+                                           TextWrapping="Wrap" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Что изменилось в 1.3" Style="{StaticResource SectionText}" />
@@ -181,7 +190,7 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                </ScrollViewer>
+                </controls:SmoothScrollViewer>
 
             </Grid>
         </Border>

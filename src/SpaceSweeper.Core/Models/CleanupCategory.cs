@@ -34,6 +34,8 @@ public sealed class CleanupTarget
     /// </summary>
     public List<string> FilePaths { get; set; } = new();
 
+    public Dictionary<string, long> FileSizes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Сколько элементов показать пользователю в предпросмотре.</summary>
     public int PreviewCount => FilePaths.Count;
 }

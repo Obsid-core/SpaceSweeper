@@ -2,7 +2,7 @@
 ; Собирается из портативного EXE: artifacts\Portable\SpaceSweeper.exe
 
 #define AppName "SpaceSweeper"
-#define AppVersion "1.3"
+#define AppVersion "1.4"
 #define AppPublisher "SpaceSweeper"
 #define AppExe "SpaceSweeper.exe"
 

@@ -1,0 +1,87 @@
+<UserControl x:Class="SpaceSweeper.App.Controls.ThemePicker"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:SpaceSweeper.App"
+             Loaded="OnLoaded" Unloaded="OnUnloaded">
+    <UserControl.Resources>
+        <Style x:Key="ThemeSwatch" TargetType="RadioButton">
+            <Setter Property="Width" Value="68" />
+            <Setter Property="MinHeight" Value="62" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid Width="38" Height="38" VerticalAlignment="Center">
+                                <Ellipse x:Name="FocusRing" Stroke="{DynamicResource FocusRingBrush}"
+                                         StrokeThickness="1.5" StrokeDashArray="1.5,1.5" Opacity="0" />
+                                <Ellipse x:Name="SelectedRing" Margin="2" Stroke="{DynamicResource TextBrush}"
+                                         StrokeThickness="1" Opacity="0" />
+                                <Ellipse Margin="5" Fill="{TemplateBinding Background}"
+                                         Stroke="{DynamicResource BorderBrush}" StrokeThickness="1" />
+                                <Path x:Name="CheckMark" Data="M 1,5 L 4,8 L 10,1.5"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round" Visibility="Collapsed" />
+                            </Grid>
+                            <ContentPresenter Grid.Row="1" HorizontalAlignment="Center" Margin="0,1,0,4"
+                                              TextElement.FontSize="11"
+                                              TextElement.Foreground="{DynamicResource TextMutedBrush}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="SelectedRing" Property="Opacity" Value="0.55" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="SelectedRing" Property="Opacity" Value="1" />
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Opacity" Value="1" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Button x:Name="ThemeButton" Width="Auto" Style="{StaticResource SidebarIconButton}"
+                Click="OnThemeButtonClick" PreviewKeyDown="OnThemeButtonKeyDown"
+                ToolTip="{Binding ThemeName, StringFormat=Выбрать тему · {0}}"
+                AutomationProperties.Name="Выбрать тему"
+                AutomationProperties.HelpText="{Binding ThemeName, StringFormat=Текущая тема · {0}}">
+            <Path Style="{StaticResource SidebarIcon}"
+                  Data="M 10,2 C 5.6,2 2,5.4 2,9.7 C 2,14.1 5.5,17.4 9,17.4 C 10.1,17.4 10.9,16.7 10.9,15.7 C 10.9,15.2 10.7,14.8 10.4,14.5 C 10.1,14.1 10,13.7 10,13.2 C 10,12.2 10.8,11.4 11.8,11.4 H 14.4 C 16.4,11.4 18,9.8 18,7.8 C 18,4.6 14.5,2 10,2 Z M 5.3,8.5 H 5.8 M 8.6,5.8 H 9.1 M 12.2,5.8 H 12.7 M 14.6,8.2 H 15.1" />
+        </Button>
+
+        <Popup x:Name="OptionsPopup" Placement="Top" PlacementTarget="{Binding ElementName=ThemeButton}"
+               HorizontalOffset="-72" VerticalOffset="1" AllowsTransparency="True"
+               Opened="OnOptionsOpened">
+            <Border x:Name="OptionsCard" Padding="6,3" Margin="0,0,0,8" CornerRadius="14"
+                    Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="1" PreviewKeyDown="OnOptionsKeyDown">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="OptionsOffset" />
+                </Border.RenderTransform>
+                <StackPanel Orientation="Horizontal" KeyboardNavigation.TabNavigation="Cycle"
+                            KeyboardNavigation.DirectionalNavigation="Cycle">
+                    <RadioButton x:Name="DarkOption" Content="Тёмная" Background="#614864"
+                                 Style="{StaticResource ThemeSwatch}" Tag="{x:Static app:AppTheme.Dark}" Click="OnOptionClick" />
+                    <RadioButton x:Name="LightOption" Content="Светлая" Background="#EDDBE7" Foreground="#342433"
+                                 Style="{StaticResource ThemeSwatch}" Tag="{x:Static app:AppTheme.Light}" Click="OnOptionClick" />
+                    <RadioButton x:Name="TurquoiseOption" Content="Бирюзовая" Background="#0A776C"
+                                 Style="{StaticResource ThemeSwatch}" Tag="{x:Static app:AppTheme.Turquoise}" Click="OnOptionClick" />
+                </StackPanel>
+            </Border>
+        </Popup>
+    </Grid>
+</UserControl>

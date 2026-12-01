@@ -4,6 +4,7 @@ namespace SpaceSweeper.Core.Util;
 public static class SystemPaths
 {
     private static readonly Lazy<string[]> LazyProtected = new(BuildProtected);
+    private static readonly Lazy<string[]> LazyCleanable = new(BuildCleanable);
 
     public static IReadOnlyList<string> All => LazyProtected.Value;
 
@@ -24,6 +25,11 @@ public static class SystemPaths
         "DumpStack.log.tmp",
         "desktop.ini"
     };
+
+    internal static bool IsPagingOrHibernationFile(string name) =>
+        name.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("hiberfil.sys", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("swapfile.sys", StringComparison.OrdinalIgnoreCase);
 
     private static string[] BuildProtected()
     {
@@ -86,30 +92,21 @@ public static class SystemPaths
         return false;
     }
 
+    private static string[] BuildCleanable()
+    {
+        string windir = Paths.Normalize(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        string[] names = ["temp", @"softwaredistribution\download", "logs", "prefetch",
+            "minidump", "panther", "systemtemp", "livekernelreports"];
+        return names.Select(name => Paths.Combine(windir, name)).ToArray();
+    }
+
     /// <summary>Путь защищённый, но это кэш или журнал, который чистить разрешено.</summary>
     public static bool IsCleanableCache(string path)
     {
         string normalized = Paths.Normalize(path);
-        string windir = Paths.Normalize(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-
-        string[] allowedSuffixes =
+        foreach (string allowed in LazyCleanable.Value)
         {
-            @"\temp",
-            @"\softwaredistribution\download",
-            @"\logs",
-            @"\prefetch",
-            @"\minidump",
-            @"\panther",
-            @"\systemtemp",
-            @"\livekernelreports"
-        };
-
-        foreach (string suffix in allowedSuffixes)
-        {
-            string allowed = windir + suffix;
-            if (normalized.Equals(allowed, StringComparison.Ordinal)) return true;
-            // Вложенные элементы разрешённого кэша (например Windows\Logs\CBS) тоже чистим.
-            if (normalized.StartsWith(allowed + "\\", StringComparison.Ordinal)) return true;
+            if (Paths.IsUnderNormalized(normalized, allowed)) return true;
         }
 
         return false;

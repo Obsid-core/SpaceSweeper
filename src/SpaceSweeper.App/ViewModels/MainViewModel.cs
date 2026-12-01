@@ -28,7 +28,6 @@ public sealed class MainViewModel : Mvvm.ObservableObject
         SettingsPage = new SettingsViewModel(app.Settings, app.Log);
 
         NavigateCommand = new Mvvm.RelayCommand(p => ActivePage = p as string ?? "drives");
-        ToggleThemeCommand = new Mvvm.RelayCommand(ToggleTheme);
         RefreshDrivesCommand = new Mvvm.RelayCommand(_ => Drives.Refresh());
         RestartAsAdminCommand = new Mvvm.AsyncRelayCommand(RestartAsAdminAsync, () => !IsAdmin);
         OpenLogCommand = new Mvvm.RelayCommand(OpenLog);
@@ -68,7 +67,6 @@ public sealed class MainViewModel : Mvvm.ObservableObject
     public SettingsViewModel SettingsPage { get; }
 
     public Mvvm.RelayCommand NavigateCommand { get; }
-    public Mvvm.RelayCommand ToggleThemeCommand { get; }
     public Mvvm.RelayCommand RefreshDrivesCommand { get; }
     public Mvvm.AsyncRelayCommand RestartAsAdminCommand { get; }
     public Mvvm.RelayCommand OpenLogCommand { get; }
@@ -89,16 +87,26 @@ public sealed class MainViewModel : Mvvm.ObservableObject
     public bool IsRecommendedPage => ActivePage == "recommended";
     public bool IsAdvancedPage => ActivePage == "advanced";
 
-    public bool IsLightTheme => _app.Settings.UseLightTheme;
-    public string ThemeActionText => IsLightTheme ? "Включить тёмную тему" : "Включить светлую тему";
-
-    private void ToggleTheme()
+    internal AppTheme CurrentTheme => _app.CurrentTheme;
+    public bool IsLightTheme => CurrentTheme == AppTheme.Light;
+    public string ThemeName => CurrentTheme switch
     {
-        _app.Settings.UseLightTheme = !IsLightTheme;
-        _app.ApplyTheme(IsLightTheme);
+        AppTheme.Light => "Светлая",
+        AppTheme.Turquoise => "Бирюзовая",
+        _ => "Тёмная"
+    };
+
+    internal void SelectTheme(AppTheme theme)
+    {
+        if (theme == CurrentTheme) return;
+
+        _app.ApplyTheme(theme);
+        _app.Settings.Theme = theme.ToString();
+        _app.Settings.UseLightTheme = theme == AppTheme.Light;
         _app.Settings.Save();
+        OnPropertyChanged(nameof(CurrentTheme));
         OnPropertyChanged(nameof(IsLightTheme));
-        OnPropertyChanged(nameof(ThemeActionText));
+        OnPropertyChanged(nameof(ThemeName));
     }
 
     public bool IsAdmin

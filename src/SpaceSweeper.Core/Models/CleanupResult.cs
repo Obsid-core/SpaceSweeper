@@ -22,6 +22,7 @@ public sealed class CleanupResult
     public long MovedBytes { get; init; }
 
     public long DeletedCount { get; init; }
+    public int ProtectedItems { get; init; }
     public string? Error { get; init; }
 }
 
@@ -35,7 +36,7 @@ public sealed class CleanupReport
     public long MovedBytes => Results.Where(r => IsSuccess(r.Outcome)).Sum(r => r.MovedBytes);
     public long DeletedCount => Results.Where(r => IsSuccess(r.Outcome)).Sum(r => r.DeletedCount);
     public int FailedCount => Results.Count(r => r.Outcome is CleanupOutcome.Failed or CleanupOutcome.Skipped);
-    public int ProtectedCount => Results.Count(r => r.Outcome == CleanupOutcome.Protected);
+    public int ProtectedCount => Results.Sum(r => r.Outcome == CleanupOutcome.Protected ? Math.Max(1, r.ProtectedItems) : r.ProtectedItems);
 
     public static bool IsSuccess(CleanupOutcome outcome) =>
         outcome is CleanupOutcome.Deleted or CleanupOutcome.MovedToRecycleBin;

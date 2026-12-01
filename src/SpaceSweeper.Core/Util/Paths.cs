@@ -66,6 +66,21 @@ public static class Paths
             : source.ToLowerInvariant();
     }
 
+    internal static string WithoutLongPrefix(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + path[8..];
+        return path.StartsWith(LongPrefix, StringComparison.Ordinal) ? path[4..] : path;
+    }
+
+    internal static string NormalizeForCleanup(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+        try { return Normalize(Path.GetFullPath(WithoutLongPrefix(path))); }
+        catch (ArgumentException) { return string.Empty; }
+        catch (NotSupportedException) { return string.Empty; }
+        catch (IOException) { return string.Empty; }
+    }
+
     /// <summary>Сравнение уже нормализованных путей: путь лежит внутри папки или равен ей.</summary>
     public static bool IsUnderNormalized(string normalizedPath, string normalizedParent)
     {

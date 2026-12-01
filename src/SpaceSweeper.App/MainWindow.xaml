@@ -18,8 +18,6 @@
         <StreamGeometry x:Key="RecommendedIcon">M 10,2 L 12,8 L 18,10 L 12,12 L 10,18 L 8,12 L 2,10 L 8,8 Z</StreamGeometry>
         <StreamGeometry x:Key="AdvancedIcon">M 3,5 H 17 M 7,5 V 3 H 13 V 5 M 5,5 L 6,17 H 14 L 15,5 M 9,8 V 14 M 11,8 V 14</StreamGeometry>
         <StreamGeometry x:Key="SettingsIcon">M 8,2 H 12 L 12.6,4.1 L 14.3,5 L 16.4,4.4 L 18,7.2 L 16.5,8.8 V 11.2 L 18,12.8 L 16.4,15.6 L 14.3,15 L 12.6,15.9 L 12,18 H 8 L 7.4,15.9 L 5.7,15 L 3.6,15.6 L 2,12.8 L 3.5,11.2 V 8.8 L 2,7.2 L 3.6,4.4 L 5.7,5 L 7.4,4.1 Z M 13,10 A 3,3 0 1 1 7,10 A 3,3 0 1 1 13,10</StreamGeometry>
-        <StreamGeometry x:Key="SunIcon">M 14,10 A 4,4 0 1 1 6,10 A 4,4 0 1 1 14,10 M 10,1 V 4 M 10,16 V 19 M 1,10 H 4 M 16,10 H 19 M 3.6,3.6 L 5.6,5.6 M 14.4,14.4 L 16.4,16.4 M 3.6,16.4 L 5.6,14.4 M 14.4,5.6 L 16.4,3.6</StreamGeometry>
-        <StreamGeometry x:Key="MoonIcon">M 16.5,12.5 A 7.5,7.5 0 1 1 8,3 A 6.7,6.7 0 0 0 16.5,12.5 Z</StreamGeometry>
         <Style x:Key="ResultsSearchBox" TargetType="TextBox">
             <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
@@ -101,6 +99,15 @@
                 </Grid>
             </Border>
         </DataTemplate>
+        <Style x:Key="NavSelection" TargetType="Border">
+            <Setter Property="Margin" Value="1,2" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Background" Value="{DynamicResource GlassFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassEdgeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
     </Window.Resources>
 
     <Grid ClipToBounds="True">
@@ -136,28 +143,23 @@
                     </StackPanel>
 
                     <StackPanel Grid.Row="1" Margin="10,0">
-                        <Grid x:Name="NavItems" MouseLeave="OnNavInteraction" IsKeyboardFocusWithinChanged="OnNavFocusChanged">
-                            <Border x:Name="NavGlass" Height="40" Margin="1,2,1,0" VerticalAlignment="Top"
-                                    CornerRadius="13" Background="{DynamicResource GlassFillBrush}"
-                                    BorderBrush="{DynamicResource GlassEdgeBrush}" BorderThickness="1" IsHitTestVisible="False">
-                                <Border.RenderTransform>
-                                    <TranslateTransform x:Name="NavGlassOffset" />
-                                </Border.RenderTransform>
-                            </Border>
-                            <StackPanel>
-                                <RadioButton x:Name="NavDrives" Style="{StaticResource NavButton}" Content="Диски"
-                                             GroupName="Nav" IsChecked="{Binding IsDrivesPage, Mode=OneWay}" Tag="{StaticResource DrivesIcon}"
-                                             Checked="OnNavInteraction" GotKeyboardFocus="OnNavInteraction" MouseEnter="OnNavInteraction"
-                                             Command="{Binding NavigateCommand}" CommandParameter="drives" />
-                                <RadioButton x:Name="NavRecommended" Style="{StaticResource NavButton}" Content="Рекомендуемая очистка"
-                                             GroupName="Nav" IsChecked="{Binding IsRecommendedPage, Mode=OneWay}" Tag="{StaticResource RecommendedIcon}"
-                                             Checked="OnNavInteraction" GotKeyboardFocus="OnNavInteraction" MouseEnter="OnNavInteraction"
-                                             Command="{Binding NavigateCommand}" CommandParameter="recommended" />
-                                <RadioButton x:Name="NavAdvanced" Style="{StaticResource NavButton}" Content="Дополнительная очистка"
-                                             GroupName="Nav" IsChecked="{Binding IsAdvancedPage, Mode=OneWay}" Tag="{StaticResource AdvancedIcon}"
-                                             Checked="OnNavInteraction" GotKeyboardFocus="OnNavInteraction" MouseEnter="OnNavInteraction"
-                                             Command="{Binding NavigateCommand}" CommandParameter="advanced" />
-                            </StackPanel>
+                        <Grid>
+                            <Border x:Name="DrivesSelection" Style="{StaticResource NavSelection}" />
+                            <RadioButton x:Name="NavDrives" Style="{StaticResource NavButton}" Content="Диски"
+                                         GroupName="Nav" IsChecked="{Binding IsDrivesPage, Mode=OneWay}" Tag="{StaticResource DrivesIcon}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="drives" />
+                        </Grid>
+                        <Grid>
+                            <Border x:Name="RecommendedSelection" Style="{StaticResource NavSelection}" />
+                            <RadioButton x:Name="NavRecommended" Style="{StaticResource NavButton}" Content="Рекомендуемая очистка"
+                                         GroupName="Nav" IsChecked="{Binding IsRecommendedPage, Mode=OneWay}" Tag="{StaticResource RecommendedIcon}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="recommended" />
+                        </Grid>
+                        <Grid>
+                            <Border x:Name="AdvancedSelection" Style="{StaticResource NavSelection}" />
+                            <RadioButton x:Name="NavAdvanced" Style="{StaticResource NavButton}" Content="Дополнительная очистка"
+                                         GroupName="Nav" IsChecked="{Binding IsAdvancedPage, Mode=OneWay}" Tag="{StaticResource AdvancedIcon}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="advanced" />
                         </Grid>
 
                         <Separator Margin="8,16" Background="{DynamicResource BorderBrush}" />
@@ -177,30 +179,9 @@
                                 <Button x:Name="SettingsButton" Click="OnOpenSettings" Width="Auto"
                                         Style="{StaticResource SidebarIconButton}"
                                         ToolTip="Настройки" AutomationProperties.Name="Настройки">
-                                    <Path Data="{StaticResource SettingsIcon}" Style="{StaticResource SidebarIcon}"
-                                          RenderTransformOrigin="0.5,0.5">
-                                        <Path.RenderTransform>
-                                            <RotateTransform x:Name="SettingsRotation" />
-                                        </Path.RenderTransform>
-                                    </Path>
+                                    <Path Data="{StaticResource SettingsIcon}" Style="{StaticResource SidebarIcon}" />
                                 </Button>
-                                <Button Grid.Column="2" Width="Auto" Command="{Binding ToggleThemeCommand}" Style="{StaticResource SidebarIconButton}"
-                                        ToolTip="{Binding ThemeActionText}" AutomationProperties.Name="{Binding ThemeActionText}">
-                                    <Grid>
-                                        <Path x:Name="SunGlyph" Data="{StaticResource SunIcon}" Style="{StaticResource SidebarIcon}"
-                                              RenderTransformOrigin="0.5,0.5">
-                                            <Path.RenderTransform>
-                                                <RotateTransform x:Name="SunRotation" />
-                                            </Path.RenderTransform>
-                                        </Path>
-                                        <Path x:Name="MoonGlyph" Data="{StaticResource MoonIcon}" Style="{StaticResource SidebarIcon}"
-                                              RenderTransformOrigin="0.5,0.5" Opacity="0">
-                                            <Path.RenderTransform>
-                                                <RotateTransform x:Name="MoonRotation" />
-                                            </Path.RenderTransform>
-                                        </Path>
-                                    </Grid>
-                                </Button>
+                                <controls:ThemePicker Grid.Column="2" />
                             </Grid>
                             <TextBlock Text="{Binding AdminText}" FontSize="12" FontWeight="SemiBold" />
                             <Button Margin="0,8,0,0" Padding="8,6" FontSize="12"
@@ -236,11 +217,10 @@
             </GridSplitter>
 
             <!-- Контент -->
-            <Grid Grid.Column="2" ClipToBounds="True">
+            <Grid x:Name="PageHost" Grid.Column="2" ClipToBounds="True">
                 <!-- Диски и результаты анализа -->
-                <Grid Visibility="{Binding IsDrivesPage, Converter={StaticResource BoolToVisibility}}"
-                      IsVisibleChanged="OnPageVisibilityChanged">
-                    <ScrollViewer x:Name="DrivesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="DrivesPage" Visibility="Collapsed">
+                    <controls:SmoothScrollViewer x:Name="DrivesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="DrivesContent" Margin="24,28,24,8">
                             <StackPanel Margin="0,0,0,16">
                                 <controls:PageTitle Text="Диски" Style="{StaticResource TitleText}" />
@@ -410,7 +390,7 @@
                                                        Style="{StaticResource MutedText}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                                        Visibility="{Binding Space.HasTopItems, Converter={StaticResource BoolToVisibility}, ConverterParameter=invert}" />
-                                            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="380"
+                                            <controls:SmoothScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="380"
                                                           Visibility="{Binding Space.HasTopItems, Converter={StaticResource BoolToVisibility}}">
                                                 <ItemsControl ItemsSource="{Binding Space.FilteredItems}">
                                                     <ItemsControl.ItemTemplate>
@@ -450,7 +430,7 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                            </ScrollViewer>
+                                            </controls:SmoothScrollViewer>
                                         </Grid>
                                     </Border>
                                 </StackPanel>
@@ -512,7 +492,7 @@
                                             <TextBlock Text="Игры не найдены или список ещё не загружен"
                                                        Style="{StaticResource MutedText}" Margin="0,6,0,6"
                                                        Visibility="{Binding Space.HasGames, Converter={StaticResource BoolToVisibility}, ConverterParameter=invert}" />
-                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"
+                                            <controls:SmoothScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"
                                                           Visibility="{Binding Space.HasGames, Converter={StaticResource BoolToVisibility}}">
                                                 <ItemsControl ItemsSource="{Binding Space.Games}">
                                                     <ItemsControl.ItemTemplate>
@@ -536,24 +516,22 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                            </ScrollViewer>
+                                            </controls:SmoothScrollViewer>
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
                                 </Grid>
                             </StackPanel>
                         </StackPanel>
-                    </ScrollViewer>
+                    </controls:SmoothScrollViewer>
                 </Grid>
 
                 <!-- Очистка -->
-                <Grid Visibility="{Binding IsRecommendedPage, Converter={StaticResource BoolToVisibility}}"
-                      IsVisibleChanged="OnPageVisibilityChanged">
+                <Grid x:Name="RecommendedPage" Visibility="Collapsed">
                     <controls:CleanupView DataContext="{Binding Recommended}" />
                 </Grid>
 
-                <Grid Visibility="{Binding IsAdvancedPage, Converter={StaticResource BoolToVisibility}}"
-                      IsVisibleChanged="OnPageVisibilityChanged">
+                <Grid x:Name="AdvancedPage" Visibility="Collapsed">
                     <controls:CleanupView DataContext="{Binding Advanced}" />
                 </Grid>
             </Grid>

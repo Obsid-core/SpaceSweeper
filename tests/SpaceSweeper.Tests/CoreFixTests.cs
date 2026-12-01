@@ -350,6 +350,27 @@ public class CoreFixTests
     // ---- C-03: «Старые загрузки» измеряются по реальной папке, а не по маркеру «::olddownloads» ----
 
     [Fact]
+    public void Large_files_measurement_skips_launcher_and_catalog_game_directories()
+    {
+        using var tree = new TempTree();
+        tree.AddFile("SteamLibrary/SteamApps/common/Title/game.pak", 4096);
+        tree.AddFile("SteamLibrary/SteamApps/workshop/mod.pack", 4096);
+        tree.AddFile("Riot Games/Title/game.ucas", 4096);
+        string catalogFile = tree.AddFile("CustomLibrary/InstalledTitle/game.bin", 4096);
+        string archive = tree.AddFile("Downloads/game-backup.zip", 2048);
+        string other = tree.AddFile("SteamApps Backup/recording.mkv", 1024);
+        tree.AddFile("Downloads/small.bin", 8);
+        var target = new CleanupTarget { Path = "::largefiles", DisplayName = "Большие файлы" };
+
+        new CleanupMeasurer().MeasureLargeFiles(target, new[] { tree.Root },
+            new[] { Path.GetDirectoryName(catalogFile)!.ToUpperInvariant() + "\\" }, minimumSize: 1024);
+
+        Assert.Equal(new[] { Path.GetFullPath(archive), Path.GetFullPath(other) }, target.FilePaths);
+        Assert.Equal(3072, target.Size);
+        Assert.Equal(2, target.ItemCount);
+    }
+
+    [Fact]
     public void C03_old_downloads_measurement_finds_file_older_than_30_days()
     {
         using var tree = new TempTree();

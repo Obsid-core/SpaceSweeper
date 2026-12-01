@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -15,8 +17,15 @@ namespace SpaceSweeper.App;
 
 public partial class MainWindow : Window
 {
-    private RadioButton? _hoveredNav;
-    private double? _glassDestination;
+    private const int DwmUseImmersiveDarkModeLegacy = 19;
+    private const int DwmUseImmersiveDarkMode = 20;
+    private const int DwmCaptionColor = 35;
+    private const int DwmTextColor = 36;
+    private const uint DwmColorDefault = 0xFFFFFFFF;
+
+    private Grid? _visiblePage;
+    private bool _pageFadingOut;
+    private int _pageTransitionVersion;
     private bool _openingSettings;
     private bool _analysisOverlayRequested;
     private object? _analysisSource;
@@ -31,10 +40,16 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContextChanged += OnViewModelChanged;
-        Loaded += (_, _) => UpdateNavGlass();
     }
 
     private MainViewModel? ViewModel => DataContext as MainViewModel;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        UpdateNativeTitleBar();
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
+    }
 
     private void OnViewModelChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
@@ -51,15 +66,16 @@ public partial class MainWindow : Window
             newViewModel.Space.PropertyChanged += OnAnalysisStateChanged;
             newViewModel.Recommended.PropertyChanged += OnAnalysisStateChanged;
             newViewModel.Advanced.PropertyChanged += OnAnalysisStateChanged;
-            UpdateThemeIcon(newViewModel.IsLightTheme, animate: false);
+            UpdateNativeTitleBar();
         }
         if (Application.Current is App app && double.IsFinite(app.Settings.SidebarWidth))
             SidebarColumn.Width = new GridLength(Math.Clamp(app.Settings.SidebarWidth, SidebarColumn.MinWidth, SidebarColumn.MaxWidth));
-        UpdateNavGlass();
+        UpdateNavigation(animate: false);
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
         if (ViewModel is { } viewModel)
         {
             viewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -78,30 +94,54 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.ActivePage)) UpdateNavGlass();
-        if (e.PropertyName == nameof(MainViewModel.IsLightTheme) && sender is MainViewModel viewModel)
-            UpdateThemeIcon(viewModel.IsLightTheme, PageTitle.TransitionsEnabled);
+        if (e.PropertyName == nameof(MainViewModel.ActivePage))
+            UpdateNavigation(IsLoaded && PageTitle.TransitionsEnabled);
+        if (e.PropertyName == nameof(MainViewModel.CurrentTheme)) UpdateNativeTitleBar();
     }
 
-    internal SettingsWindow CreateSettingsWindow() => new(this, MainSurface, SettingsButton);
+    private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(SystemParameters.HighContrast)) return;
+        if (Dispatcher.CheckAccess()) UpdateNativeTitleBar();
+        else Dispatcher.InvokeAsync(UpdateNativeTitleBar);
+    }
 
-    private async void OnOpenSettings(object sender, RoutedEventArgs e)
+    private void UpdateNativeTitleBar()
+    {
+        nint handle = new WindowInteropHelper(this).Handle;
+        if (handle == 0) return;
+
+        bool dark = ViewModel?.IsLightTheme != true && !SystemParameters.HighContrast;
+        uint immersiveDarkMode = dark ? 1u : 0u;
+        int result = DwmSetWindowAttribute(handle, DwmUseImmersiveDarkMode, in immersiveDarkMode, sizeof(uint));
+        if (result < 0 && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18985))
+            DwmSetWindowAttribute(handle, DwmUseImmersiveDarkModeLegacy, in immersiveDarkMode, sizeof(uint));
+
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+
+        // Explicit colors make the app title bar independent of the Windows app theme.
+        // Clearing the override restores native light and high-contrast rendering.
+        uint caption = dark && TryFindResource("BgBrush") is SolidColorBrush background
+            ? ToColorRef(background.Color) : DwmColorDefault;
+        uint text = dark && TryFindResource("TextBrush") is SolidColorBrush foreground
+            ? ToColorRef(foreground.Color) : DwmColorDefault;
+        DwmSetWindowAttribute(handle, DwmCaptionColor, in caption, sizeof(uint));
+        DwmSetWindowAttribute(handle, DwmTextColor, in text, sizeof(uint));
+    }
+
+    private static uint ToColorRef(Color color) => (uint)(color.R | (color.G << 8) | (color.B << 16));
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, in uint value, uint size);
+
+    internal SettingsWindow CreateSettingsWindow() => new(this, MainSurface);
+
+    private void OnOpenSettings(object sender, RoutedEventArgs e)
     {
         if (_openingSettings || ViewModel is null) return;
         _openingSettings = true;
         try
         {
-            if (PageTitle.TransitionsEnabled)
-            {
-                SettingsRotation.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 180,
-                    TimeSpan.FromMilliseconds(430))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                    FillBehavior = FillBehavior.Stop
-                });
-                await Task.Delay(105);
-            }
-
             if (IsLoaded && IsVisible) CreateSettingsWindow().ShowDialog();
         }
         finally
@@ -110,103 +150,91 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateThemeIcon(bool light, bool animate)
+    private Grid? RequestedPage => ViewModel?.ActivePage switch
     {
-        double direction = light ? 1 : -1;
-        AnimateThemeGlyph(SunGlyph, SunRotation, visible: !light, direction, animate);
-        AnimateThemeGlyph(MoonGlyph, MoonRotation, visible: light, direction, animate);
-    }
+        "drives" => DrivesPage,
+        "recommended" => RecommendedPage,
+        "advanced" => AdvancedPage,
+        _ => null
+    };
 
-    private static void AnimateThemeGlyph(UIElement glyph, RotateTransform rotation, bool visible, double direction, bool animate)
+    private void UpdateNavigation(bool animate)
     {
-        double opacity = glyph.Opacity;
-        double angle = visible && opacity < 0.01 ? -80 * direction : rotation.Angle;
-        double targetOpacity = visible ? 1 : 0;
-        double targetAngle = visible ? 0 : 80 * direction;
-        glyph.Opacity = targetOpacity;
-        rotation.Angle = targetAngle;
-        TimeSpan duration = TimeSpan.FromMilliseconds(290);
+        Grid? target = RequestedPage;
+        UpdateSelection(DrivesSelection, target == DrivesPage);
+        UpdateSelection(RecommendedSelection, target == RecommendedPage);
+        UpdateSelection(AdvancedSelection, target == AdvancedPage);
 
-        glyph.BeginAnimation(OpacityProperty, animate ? Transition(opacity, targetOpacity, duration) : null);
-        rotation.BeginAnimation(RotateTransform.AngleProperty, animate ? Transition(angle, targetAngle, duration) : null);
-
-        static DoubleAnimation Transition(double from, double to, TimeSpan duration) => new(from, to, duration)
+        if (!animate || _visiblePage is null || target is null)
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        };
-    }
-
-    private void OnNavInteraction(object sender, RoutedEventArgs e)
-    {
-        if (e.RoutedEvent == Mouse.MouseEnterEvent) _hoveredNav = sender as RadioButton;
-        if (e.RoutedEvent == Mouse.MouseLeaveEvent || e.RoutedEvent == Keyboard.GotKeyboardFocusEvent)
-            _hoveredNav = null;
-        UpdateNavGlass();
-    }
-
-    private void OnNavFocusChanged(object sender, DependencyPropertyChangedEventArgs e) => UpdateNavGlass();
-
-    private void UpdateNavGlass()
-    {
-        if (!IsLoaded) return;
-
-        RadioButton? candidate = _hoveredNav ?? Keyboard.FocusedElement as RadioButton;
-        RadioButton? target = candidate switch
-        {
-            RadioButton button when button == NavDrives || button == NavRecommended || button == NavAdvanced => button,
-            _ => ViewModel?.ActivePage switch
-            {
-                "drives" => NavDrives,
-                "recommended" => NavRecommended,
-                "advanced" => NavAdvanced,
-                _ => null
-            }
-        };
-
-        if (target is null)
-        {
-            NavGlass.Visibility = Visibility.Collapsed;
-            _glassDestination = null;
+            ++_pageTransitionVersion;
+            SetVisiblePage(target);
+            RestorePageOpacity(0);
             return;
         }
 
-        NavGlass.Visibility = Visibility.Visible;
-        double destination = target.TranslatePoint(new Point(), NavItems).Y;
-        if (destination == _glassDestination) return;
-
-        double from = NavGlassOffset.Y;
-        bool animate = _glassDestination.HasValue && PageTitle.TransitionsEnabled;
-        _glassDestination = destination;
-        NavGlassOffset.Y = destination;
-        NavGlassOffset.BeginAnimation(TranslateTransform.YProperty, animate
-            ? new DoubleAnimation(from, destination, TimeSpan.FromMilliseconds(280))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop
-            }
-            : null);
-    }
-
-    private void OnPageVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        var page = (Grid)sender;
-        if (!(bool)e.NewValue)
+        if (target == _visiblePage)
         {
-            page.ClearValue(RenderTransformProperty);
+            if (_pageFadingOut)
+            {
+                ++_pageTransitionVersion;
+                RestorePageOpacity(190);
+            }
             return;
         }
 
-        if (!page.IsLoaded || !PageTitle.TransitionsEnabled) return;
+        if (_pageFadingOut) return;
 
-        var offset = new TranslateTransform();
-        page.RenderTransform = offset;
-        offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12, 0,
-            TimeSpan.FromMilliseconds(240))
+        _pageFadingOut = true;
+        PageHost.IsHitTestVisible = false;
+        int version = ++_pageTransitionVersion;
+        FadeNavigation(PageHost, 0, 105, (_, _) =>
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
+            if (version != _pageTransitionVersion || !IsLoaded) return;
+            SetVisiblePage(RequestedPage);
+            RestorePageOpacity(190);
         });
+
+        void UpdateSelection(Border marker, bool selected)
+        {
+            double opacity = selected ? 1 : 0;
+            if (!animate || (double)marker.GetAnimationBaseValue(OpacityProperty) != opacity)
+                FadeNavigation(marker, opacity, animate ? 205 : 0);
+        }
+    }
+
+    private void SetVisiblePage(Grid? page)
+    {
+        if (_visiblePage == page) return;
+        if (_visiblePage is not null) _visiblePage.Visibility = Visibility.Collapsed;
+        _visiblePage = page;
+        if (page is not null) page.Visibility = Visibility.Visible;
+    }
+
+    private void RestorePageOpacity(int milliseconds)
+    {
+        _pageFadingOut = false;
+        PageHost.IsHitTestVisible = true;
+        FadeNavigation(PageHost, 1, milliseconds);
+    }
+
+    private static void FadeNavigation(UIElement element, double opacity, int milliseconds, EventHandler? completed = null)
+    {
+        double from = element.Opacity;
+        element.Opacity = opacity;
+        if (milliseconds == 0)
+        {
+            element.BeginAnimation(OpacityProperty, null);
+            return;
+        }
+
+        var transition = new DoubleAnimation(from, opacity, TimeSpan.FromMilliseconds(milliseconds))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop
+        };
+        if (completed is not null) transition.Completed += completed;
+        element.BeginAnimation(OpacityProperty, transition);
     }
 
     private void OnAnalyzeDrive(object sender, RoutedEventArgs e)
@@ -285,6 +313,9 @@ public partial class MainWindow : Window
             AnimateAnalysis(AnalysisOffset, TranslateTransform.YProperty, wasVisible ? AnalysisOffset.Y : 14, 0, duration, animate);
             if (_analysisBlur is { } blur)
                 AnimateAnalysis(blur, BlurEffect.RadiusProperty, blur.Radius, 9, duration, animate);
+            bool hideResults = animate && sender is SpaceViewModel;
+            AnimateAnalysis(ResultsBody, OpacityProperty, ResultsBody.Opacity, hideResults ? 0 : 1,
+                TimeSpan.FromMilliseconds(140), hideResults);
             return;
         }
 
@@ -295,37 +326,61 @@ public partial class MainWindow : Window
             if (version != _analysisOverlayVersion || !IsLoaded) return;
 
             var duration = TimeSpan.FromMilliseconds(180);
-            AnimateAnalysis(AnalysisOverlay, OpacityProperty, AnalysisOverlay.Opacity, 0, duration, animate);
+            bool revealResults = sender is SpaceViewModel { HasResults: true } && ResultsBody.IsVisible;
+            if (revealResults && _scrollToAnalysis)
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (version == _analysisOverlayVersion) ScrollToAnalysisHeading();
+                }, DispatcherPriority.Loaded);
+                if (version != _analysisOverlayVersion || !IsLoaded) return;
+            }
+
+            AnimateAnalysis(AnalysisOverlay, OpacityProperty, AnalysisOverlay.Opacity, 0, duration, animate,
+                completed: (_, _) => FinishOverlay());
             AnimateAnalysis(AnalysisOffset, TranslateTransform.YProperty, AnalysisOffset.Y, -6, duration, animate);
             if (_analysisBlur is { } blur)
                 AnimateAnalysis(blur, BlurEffect.RadiusProperty, blur.Radius, 0, duration, animate);
-            await Task.Delay(duration);
-            if (version != _analysisOverlayVersion || !IsLoaded) return;
+            if (revealResults)
+            {
+                var revealDelay = duration - TimeSpan.FromMilliseconds(70);
+                var revealDuration = TimeSpan.FromMilliseconds(210);
+                var offset = new TranslateTransform();
+                ResultsBody.RenderTransform = offset;
+                AnimateAnalysis(ResultsBody, OpacityProperty, 0, 1, revealDuration, animate, revealDelay);
+                AnimateAnalysis(offset, TranslateTransform.YProperty, 8, 0, revealDuration, animate, revealDelay);
+            }
+            else if (sender is SpaceViewModel)
+            {
+                AnimateAnalysis(ResultsBody, OpacityProperty, ResultsBody.Opacity, 1, duration, animate);
+            }
+            return;
         }
 
-        AnalysisOverlay.Visibility = Visibility.Collapsed;
-        AnalysisProgress.IsIndeterminate = false;
-        MainSurface.ClearValue(EffectProperty);
-        _analysisBlur = null;
-        _analysisSource = null;
-        _analysisCancel = null;
-        AnalysisCancelButton.Command = null;
-        AnalysisPhase.ClearValue(TextBlock.TextProperty);
-        AnalysisPhase.ClearValue(ToolTipProperty);
-        AnalysisElapsed.ClearValue(TextBlock.TextProperty);
-        AnalysisCounters.ClearValue(TextBlock.TextProperty);
-        MainSurface.IsEnabled = true;
-        if (animate && sender is SpaceViewModel { HasResults: true } && ResultsBody.IsVisible)
+        FinishOverlay();
+
+        void FinishOverlay()
         {
-            var duration = TimeSpan.FromMilliseconds(210);
-            var offset = new TranslateTransform();
-            ResultsBody.RenderTransform = offset;
-            AnimateAnalysis(ResultsBody, OpacityProperty, 0.25, 1, duration, true);
-            AnimateAnalysis(offset, TranslateTransform.YProperty, 8, 0, duration, true);
+            if (version != _analysisOverlayVersion || !IsLoaded) return;
+
+            AnalysisOverlay.Visibility = Visibility.Collapsed;
+            AnalysisProgress.IsIndeterminate = false;
+            MainSurface.ClearValue(EffectProperty);
+            _analysisBlur = null;
+            _analysisSource = null;
+            _analysisCancel = null;
+            AnalysisCancelButton.Command = null;
+            AnalysisPhase.ClearValue(TextBlock.TextProperty);
+            AnalysisPhase.ClearValue(ToolTipProperty);
+            AnalysisElapsed.ClearValue(TextBlock.TextProperty);
+            AnalysisCounters.ClearValue(TextBlock.TextProperty);
+            MainSurface.IsEnabled = true;
+            if (!animate)
+                AnimateAnalysis(ResultsBody, OpacityProperty, ResultsBody.Opacity, 1, TimeSpan.Zero, false);
+            if (_scrollToAnalysis) RevealAnalysisResults();
+            else _focusBeforeAnalysis?.Focus();
+            _focusBeforeAnalysis = null;
         }
-        if (_scrollToAnalysis) RevealAnalysisResults();
-        else _focusBeforeAnalysis?.Focus();
-        _focusBeforeAnalysis = null;
     }
 
     private void ConfigureAnalysisOverlay(object source)
@@ -357,14 +412,33 @@ public partial class MainWindow : Window
     }
 
     private static void AnimateAnalysis(IAnimatable target, DependencyProperty property, double from, double to,
-        TimeSpan duration, bool animate)
+        TimeSpan duration, bool animate, TimeSpan delay = default, EventHandler? completed = null)
     {
         ((DependencyObject)target).SetValue(property, to);
-        target.BeginAnimation(property, animate ? new DoubleAnimation(from, to, duration)
+        if (!animate)
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        } : null);
+            target.BeginAnimation(property, null);
+            return;
+        }
+
+        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+        AnimationTimeline transition;
+        if (delay > TimeSpan.Zero)
+        {
+            var keyFrames = new DoubleAnimationUsingKeyFrames();
+            keyFrames.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            keyFrames.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(delay)));
+            keyFrames.KeyFrames.Add(new EasingDoubleKeyFrame(to, KeyTime.FromTimeSpan(delay + duration), easing));
+            transition = keyFrames;
+        }
+        else
+        {
+            transition = new DoubleAnimation(from, to, duration) { EasingFunction = easing };
+        }
+
+        transition.FillBehavior = FillBehavior.Stop;
+        if (completed is not null) transition.Completed += completed;
+        target.BeginAnimation(property, transition);
     }
 
     private void RevealAnalysisResults()
@@ -373,11 +447,26 @@ public partial class MainWindow : Window
         Dispatcher.InvokeAsync(() =>
         {
             if (IsAnalysisOverlayVisible || !AnalysisHeading.IsVisible) return;
-            AnalysisHeading.Focus();
-            double top = AnalysisHeading.TranslatePoint(new Point(), DrivesScroll).Y;
-            DrivesScroll.ScrollToVerticalOffset(DrivesScroll.VerticalOffset + top - 20);
+            AnalysisHeading.RequestBringIntoView += SuppressHeadingBringIntoView;
+            try
+            {
+                AnalysisHeading.Focus();
+            }
+            finally
+            {
+                AnalysisHeading.RequestBringIntoView -= SuppressHeadingBringIntoView;
+            }
+            ScrollToAnalysisHeading();
         }, DispatcherPriority.Loaded);
     }
+
+    private void ScrollToAnalysisHeading()
+    {
+        double top = AnalysisHeading.TranslatePoint(new Point(), DrivesScroll).Y;
+        DrivesScroll.SmoothScrollToVerticalOffset(DrivesScroll.VerticalOffset + top - 20);
+    }
+
+    private static void SuppressHeadingBringIntoView(object sender, RequestBringIntoViewEventArgs e) => e.Handled = true;
 
     /// <summary>Двойной клик по элементу списка — открыть папку в проводнике.</summary>
     private void OnItemDoubleClick(object sender, MouseButtonEventArgs e)

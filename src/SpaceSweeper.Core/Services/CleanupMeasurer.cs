@@ -33,7 +33,7 @@ public sealed class CleanupMeasurer
                 foreach (CleanupTarget target in category.Targets.ToList())
                 {
                     if (_cancel || token.IsCancellationRequested) return;
-                    MeasureTarget(target, category);
+                    MeasureTarget(target, category, token);
                 }
             }, token));
         }
@@ -44,7 +44,7 @@ public sealed class CleanupMeasurer
 
     public void MeasureTarget(CleanupTarget target) => MeasureTarget(target, null);
 
-    private void MeasureTarget(CleanupTarget target, CleanupCategory? category)
+    private void MeasureTarget(CleanupTarget target, CleanupCategory? category, CancellationToken token = default)
     {
         switch (target.Path)
         {
@@ -83,7 +83,10 @@ public sealed class CleanupMeasurer
                 return;
 
             case "::largefiles":
-                MeasureLargeFiles(target);
+                token.ThrowIfCancellationRequested();
+                var catalog = new AppCatalog();
+                catalog.Build();
+                MeasureLargeFiles(target, SafeFixedDrives(), catalog.Games.Select(game => game.InstallPath), token: token);
                 return;
 
             case "::duplicates":
@@ -99,9 +102,17 @@ public sealed class CleanupMeasurer
             return;
         }
 
+        if (IsExcluded(target.Path) || CleanupEngine.IsBlockedPath(target.Path))
+        {
+            target.Size = 0;
+            target.ItemCount = 0;
+            target.Exists = false;
+            return;
+        }
+
         if (Directory.Exists(target.Path))
         {
-            (long size, long count) = MeasureDirectory(target.Path);
+            (long size, long count) = MeasureDirectory(target.Path, token, path => IsExcluded(path) || CleanupEngine.IsBlockedPath(path));
             target.Size = size;
             target.ItemCount = count;
             target.Exists = true;
@@ -142,12 +153,13 @@ public sealed class CleanupMeasurer
         var cutoff = DateTime.UtcNow.AddDays(-30);
         var files = new List<(string Path, long Size, DateTime Modified)>();
 
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || IsExcluded(folder) || !Directory.Exists(folder))
         {
             target.Exists = false;
             target.Size = 0;
             target.ItemCount = 0;
             target.FilePaths.Clear();
+            target.FileSizes.Clear();
             target.Note = "Папка «Загрузки» не найдена";
             return;
         }
@@ -160,11 +172,11 @@ public sealed class CleanupMeasurer
                 try
                 {
                     var info = new FileInfo(Paths.ToLong(file));
-                    if (!info.Exists || info.LastWriteTimeUtc >= cutoff) continue;
+                    if (!info.Exists || info.LastWriteTimeUtc >= cutoff || !IsFileCandidate(info)) continue;
 
                     // Длинный путь приходит с префиксом \\?\: оболочка его не примет при
                     // перемещении в корзину, поэтому храним обычный вид.
-                    files.Add((StripLongPrefix(file), info.Length, info.LastWriteTimeUtc));
+                    files.Add((Paths.WithoutLongPrefix(file), info.Length, info.LastWriteTimeUtc));
                 }
                 catch { }
             }
@@ -177,13 +189,12 @@ public sealed class CleanupMeasurer
             : $"Папка: {folder}, старых файлов нет";
     }
 
-    /// <summary>Снимает префикс длинного пути, чтобы строка была пригодна для оболочки Windows.</summary>
-    private static string StripLongPrefix(string path)
-    {
-        if (path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + path[8..];
-        if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path[4..];
-        return path;
-    }
+    private bool IsExcluded(string path) => _settings?.IsExcluded(path) == true;
+
+    private bool IsFileCandidate(FileInfo file) =>
+        !file.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+        !SystemPaths.IsPagingOrHibernationFile(file.Name) &&
+        !IsExcluded(file.FullName);
 
     private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
 
@@ -227,21 +238,24 @@ public sealed class CleanupMeasurer
     }
 
     /// <summary>Файлы больше 1 ГБ на локальных дисках (без системных каталогов).</summary>
-    private void MeasureLargeFiles(CleanupTarget target)
+    internal void MeasureLargeFiles(CleanupTarget target, IEnumerable<string> roots, IEnumerable<string> installedGamePaths,
+        long minimumSize = 1024L * 1024 * 1024, CancellationToken token = default)
     {
-        const long limit = 1024L * 1024 * 1024;
         const int maxItems = 400;
 
         var found = new List<(string Path, long Size, DateTime Modified)>();
         var stack = new Stack<(string Dir, int Depth)>();
-        var drives = SafeFixedDrives();
+        var gameDirectories = installedGamePaths.Select(NormalizeDirectory)
+            .Where(path => path.Length > 3 && Path.IsPathFullyQualified(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        foreach (string drive in drives) stack.Push((drive, 0));
+        foreach (string root in roots) stack.Push((root, 0));
 
         int scanned = 0;
         while (stack.Count > 0 && !_cancel && found.Count < maxItems)
         {
+            token.ThrowIfCancellationRequested();
             (string dir, int depth) = stack.Pop();
+            if (IsGameDirectory(dir) || IsExcluded(dir)) continue;
 
             FileSystemInfo[] entries;
             try { entries = new DirectoryInfo(Paths.ToLong(dir)).GetFileSystemInfos("*", Enumeration); }
@@ -250,13 +264,14 @@ public sealed class CleanupMeasurer
             foreach (FileSystemInfo entry in entries)
             {
                 if (_cancel || found.Count >= maxItems) break;
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     if (entry is DirectoryInfo sub)
                     {
                         if (depth >= 8) continue;
                         if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                        if (SystemPaths.IsProtected(sub.FullName)) continue;
+                        if (SystemPaths.IsProtected(Paths.WithoutLongPrefix(sub.FullName))) continue;
                         stack.Push((sub.FullName, depth + 1));
                         continue;
                     }
@@ -264,8 +279,8 @@ public sealed class CleanupMeasurer
                     if (entry is not FileInfo info) continue;
 
                     scanned++;
-                    if (info.Length < limit) continue;
-                    if (SystemPaths.IsProtected(entry.FullName)) continue;
+                    if (!IsFileCandidate(info) || info.Length < minimumSize) continue;
+                    if (SystemPaths.IsProtected(Paths.WithoutLongPrefix(entry.FullName))) continue;
                     found.Add((entry.FullName, info.Length, info.LastWriteTimeUtc));
                 }
                 catch { }
@@ -273,8 +288,22 @@ public sealed class CleanupMeasurer
         }
 
         ReplaceWithFiles(target, found);
-        target.Note = $"Просмотрено файлов: {scanned:N0}, найдено крупных: {found.Count}";
+        target.Note = $"Просмотрено файлов: {scanned:N0}, найдено крупных: {found.Count}. Игровые папки исключены.";
+
+        bool IsGameDirectory(string path)
+        {
+            string normalized = NormalizeDirectory(path);
+            return gameDirectories.Contains(normalized) || GameDirectoryMarkers.Any(marker =>
+                normalized.AsSpan().EndsWith(marker.AsSpan(0, marker.Length - 1), StringComparison.OrdinalIgnoreCase) ||
+                normalized.Contains(marker, StringComparison.OrdinalIgnoreCase));
+        }
     }
+
+    private static readonly string[] GameDirectoryMarkers = AppCatalog.LauncherFolderMarkers
+        .Select(marker => marker.TrimEnd('\\') + "\\").ToArray();
+
+    private static string NormalizeDirectory(string path) =>
+        Paths.TrimTrailingSlash(path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path).Replace('/', '\\');
 
     /// <summary>Дубликаты по содержимому: одинаковый размер, затем хеш начала файла, затем полный хеш.</summary>
     private void MeasureDuplicates(CleanupTarget target, CleanupCategory? category)
@@ -295,7 +324,7 @@ public sealed class CleanupMeasurer
                      Path.Combine(profile, "Desktop")
                  })
         {
-            if (!Directory.Exists(folder)) continue;
+            if (IsExcluded(folder) || !Directory.Exists(folder)) continue;
 
             var stack = new Stack<string>();
             stack.Push(folder);
@@ -314,7 +343,7 @@ public sealed class CleanupMeasurer
                     try
                     {
                         var info = new FileInfo(file);
-                        if (!info.Exists || info.Length < minSize) continue;
+                        if (!info.Exists || info.Length < minSize || !IsFileCandidate(info)) continue;
                         candidates.Add(info);
                     }
                     catch { }
@@ -328,7 +357,7 @@ public sealed class CleanupMeasurer
                 {
                     try
                     {
-                        if (new DirectoryInfo(sub).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                        if (IsExcluded(sub) || new DirectoryInfo(sub).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                         stack.Push(sub);
                     }
                     catch { }
@@ -419,13 +448,13 @@ public sealed class CleanupMeasurer
     /// <summary>Заменяет единственную цель набором отдельных файлов.</summary>
     private void ReplaceWithFiles(CleanupTarget target, List<(string Path, long Size, DateTime Modified)> files)
     {
-        target.Size = files.Sum(f => f.Size);
-        target.ItemCount = files.Count;
         target.Exists = files.Count > 0;
-        target.FilePaths = files
-            .OrderByDescending(f => f.Size)
-            .Select(f => f.Path)
-            .ToList();
+        target.FileSizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files.OrderByDescending(f => f.Size))
+            target.FileSizes.TryAdd(Paths.WithoutLongPrefix(file.Path), file.Size);
+        target.FilePaths = target.FileSizes.Keys.ToList();
+        target.Size = target.FileSizes.Values.Sum();
+        target.ItemCount = target.FilePaths.Count;
     }
 
     private static IEnumerable<string> SafeFixedDrives()
@@ -461,7 +490,11 @@ public sealed class CleanupMeasurer
 
     public static (long Size, long Count) MeasureDirectory(string path) => MeasureDirectory(path, CancellationToken.None);
 
-    public static (long Size, long Count) MeasureDirectory(string path, CancellationToken token)
+    public static (long Size, long Count) MeasureDirectory(string path, CancellationToken token) =>
+        MeasureDirectory(path, token, null);
+
+    private static (long Size, long Count) MeasureDirectory(string path, CancellationToken token,
+        Predicate<string>? skip)
     {
         long size = 0;
         long count = 0;
@@ -502,6 +535,10 @@ public sealed class CleanupMeasurer
 
                     foreach (FileSystemInfo entry in entries)
                     {
+                        if (token.IsCancellationRequested) break;
+                        if (skip is not null && (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || skip(entry.FullName)))
+                            continue;
+
                         if (entry is DirectoryInfo dir)
                         {
                             try

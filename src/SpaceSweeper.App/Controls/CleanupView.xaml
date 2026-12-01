@@ -76,7 +76,7 @@
         </StackPanel>
 
         <!-- Список категорий -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="32,0,32,10">
+        <controls:SmoothScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="32,0,32,10">
             <ItemsControl ItemsSource="{Binding Categories}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate DataType="{x:Type vm:CategoryViewModel}">
@@ -143,17 +143,61 @@
                                                     <TextBlock Text="{Binding Note}" FontSize="11"
                                                                Foreground="{DynamicResource TextMutedBrush}"
                                                                TextWrapping="Wrap" Margin="0,2,0,0" />
-                                                    <ItemsControl ItemsSource="{Binding Preview}" Margin="12,2,0,0">
-                                                        <ItemsControl.ItemTemplate>
-                                                            <DataTemplate>
-                                                                <TextBlock Text="{Binding}" FontSize="10"
-                                                                           Foreground="{DynamicResource TextMutedBrush}"
-                                                                           TextTrimming="CharacterEllipsis" />
+                                                    <ListBox ItemsSource="{Binding Preview}" Margin="12,4,0,0"
+                                                             MaxHeight="240" BorderThickness="0" Background="Transparent"
+                                                             ScrollViewer.CanContentScroll="True"
+                                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                             VirtualizingPanel.ScrollUnit="Pixel"
+                                                             VirtualizingPanel.VirtualizationMode="Recycling"
+                                                             AutomationProperties.Name="Файлы для очистки"
+                                                             Visibility="{Binding HasPreview, Converter={StaticResource BoolToVisibility}}"
+                                                             IsEnabled="{Binding DataContext.IsIdle, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                                                        <ListBox.Template>
+                                                            <ControlTemplate TargetType="ListBox">
+                                                                <controls:SmoothScrollViewer x:Name="PART_ScrollViewer"
+                                                                     Background="{TemplateBinding Background}"
+                                                                     CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                                                                     HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                                                                     VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                                                                     PanningMode="{TemplateBinding ScrollViewer.PanningMode}"
+                                                                     Focusable="False">
+                                                                    <ItemsPresenter />
+                                                                </controls:SmoothScrollViewer>
+                                                            </ControlTemplate>
+                                                        </ListBox.Template>
+                                                        <ListBox.ItemContainerStyle>
+                                                            <Style TargetType="ListBoxItem">
+                                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                            </Style>
+                                                        </ListBox.ItemContainerStyle>
+                                                        <ListBox.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type vm:CleanupPreviewFile}">
+                                                                <Grid Margin="0,2" ToolTip="{Binding Path}">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Grid.RowDefinitions>
+                                                                        <RowDefinition Height="Auto" />
+                                                                        <RowDefinition Height="Auto" />
+                                                                    </Grid.RowDefinitions>
+                                                                    <CheckBox Grid.RowSpan="2" Margin="0,0,8,0"
+                                                                              VerticalAlignment="Center"
+                                                                              IsChecked="{Binding IsSelected}"
+                                                                              AutomationProperties.Name="{Binding Path}" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12"
+                                                                               TextTrimming="CharacterEllipsis" />
+                                                                    <TextBlock Grid.Column="2" Text="{Binding SizeText}"
+                                                                               Margin="12,0,0,0" FontSize="11" />
+                                                                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                                                                               Text="{Binding Path}" FontSize="10"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               Foreground="{DynamicResource TextMutedBrush}" />
+                                                                </Grid>
                                                             </DataTemplate>
-                                                        </ItemsControl.ItemTemplate>
-                                                    </ItemsControl>
-                                                    <TextBlock Text="{Binding PreviewNote}" FontSize="10"
-                                                               Foreground="{DynamicResource TextMutedBrush}" Margin="12,0,0,0" />
+                                                        </ListBox.ItemTemplate>
+                                                    </ListBox>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -172,7 +216,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-        </ScrollViewer>
+        </controls:SmoothScrollViewer>
 
         <!-- Панель действий -->
         <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}"

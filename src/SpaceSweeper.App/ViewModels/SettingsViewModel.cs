@@ -19,6 +19,7 @@ public sealed class SettingsViewModel : Mvvm.ObservableObject
     {
         _settings = settings;
         _log = log;
+        _settings.UseRecycleBinChanged += () => OnPropertyChanged(nameof(UseRecycleBin));
 
         AddFolderCommand = new Mvvm.RelayCommand(_ => AddFolder());
         RemoveFolderCommand = new Mvvm.RelayCommand(RemoveFolder, p => p is string);
@@ -58,7 +59,6 @@ public sealed class SettingsViewModel : Mvvm.ObservableObject
     {
         _settings.UseRecycleBin = !_settings.UseRecycleBin;
         _settings.Save();
-        OnPropertyChanged(nameof(UseRecycleBin));
         _log.Write("settings", $"UseRecycleBin -> {_settings.UseRecycleBin}");
         StatusText = _settings.UseRecycleBin
             ? "Файлы перемещаются в корзину — их можно восстановить"

@@ -13,9 +13,23 @@ public sealed class AppSettings
     public bool IncludeSystemInMap { get; set; }
 
     /// <summary>Перемещать удаляемое в корзину.</summary>
-    public bool UseRecycleBin { get; set; } = true;
+    public bool UseRecycleBin
+    {
+        get => _useRecycleBin;
+        set
+        {
+            if (_useRecycleBin == value) return;
+            _useRecycleBin = value;
+            UseRecycleBinChanged?.Invoke();
+        }
+    }
+
+    private bool _useRecycleBin = true;
+    public event Action? UseRecycleBinChanged;
+    public event Action? ExclusionsChanged;
 
     public bool UseLightTheme { get; set; }
+    public string? Theme { get; set; }
 
     public double SidebarWidth { get; set; } = 248;
 
@@ -56,19 +70,18 @@ public sealed class AppSettings
     public bool IsExcluded(string path)
     {
         if (ExcludedFolders.Count == 0) return false;
-        string normalized = Paths.Normalize(path);
-        if (normalized.Length == 0) return false;
-
-        foreach (string folder in ExcludedFolders)
-        {
-            string excluded = Paths.Normalize(folder);
-            if (excluded.Length == 0) continue;
-            if (normalized.Equals(excluded, StringComparison.Ordinal)) return true;
-            if (normalized.StartsWith(excluded + "\\", StringComparison.Ordinal)) return true;
-        }
-
-        return false;
+        string normalized = Paths.NormalizeForCleanup(path);
+        return ExcludedFolders.Any(folder => Paths.IsUnderNormalized(normalized, NormalizeExclusion(folder)));
     }
+
+    internal bool ContainsExclusion(string directory)
+    {
+        if (ExcludedFolders.Count == 0) return false;
+        string normalized = Paths.NormalizeForCleanup(directory);
+        return ExcludedFolders.Any(folder => Paths.IsUnderNormalized(NormalizeExclusion(folder), normalized));
+    }
+
+    private static string NormalizeExclusion(string path) => Paths.NormalizeForCleanup(Paths.Expand(path));
 
     /// <summary>Добавляет папку в исключения, если её ещё нет.</summary>
     public bool AddExclusion(string path)
@@ -76,22 +89,24 @@ public sealed class AppSettings
         string expanded = Paths.Expand(path);
         if (string.IsNullOrWhiteSpace(expanded) || !Directory.Exists(expanded)) return false;
 
-        string normalized = Paths.Normalize(expanded);
-        if (ExcludedFolders.Any(e => Paths.Normalize(e) == normalized)) return false;
+        string normalized = NormalizeExclusion(expanded);
+        if (ExcludedFolders.Any(e => NormalizeExclusion(e) == normalized)) return false;
 
-        ExcludedFolders.Add(Paths.TrimTrailingSlash(expanded));
+        ExcludedFolders = [.. ExcludedFolders, Paths.TrimTrailingSlash(expanded)];
         Save();
+        ExclusionsChanged?.Invoke();
         return true;
     }
 
     public bool RemoveExclusion(string path)
     {
-        string normalized = Paths.Normalize(path);
-        int index = ExcludedFolders.FindIndex(e => Paths.Normalize(e) == normalized);
+        string normalized = NormalizeExclusion(path);
+        int index = ExcludedFolders.FindIndex(e => NormalizeExclusion(e) == normalized);
         if (index < 0) return false;
 
-        ExcludedFolders.RemoveAt(index);
+        ExcludedFolders = ExcludedFolders.Where((_, position) => position != index).ToList();
         Save();
+        ExclusionsChanged?.Invoke();
         return true;
     }
 }
